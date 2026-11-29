@@ -47,8 +47,8 @@ A stale bundle is a hard error, never a silent downgrade.
    publish below the required step count.
 
 2. **Upload those exact bytes** to `d4oit/tiny-cats-model` and capture the
-   returned immutable commit SHA (`src/upload_to_hub.py` and
-   `src/upload_to_huggingface.py` return it as `revision`). Never use a branch
+   returned immutable commit SHA (`src/upload_to_huggingface.py` returns it
+   as `revision`). Never use a branch
    name, a tag, or a short SHA.
 
 3. **Generate the pinned manifest**, sourcing digests/sizes from the package
