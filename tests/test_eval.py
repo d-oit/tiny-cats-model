@@ -16,7 +16,15 @@ import pytest
 import torch
 from PIL import Image
 
-from eval import _aggregate_f1, _confusion_stats, _per_class_prf, evaluate
+from eval import (
+    _aggregate_f1,
+    _average_precision,
+    _confusion_stats,
+    _per_class_prf,
+    _roc_auc,
+    _threshold_sweep,
+    evaluate,
+)
 
 
 def test_confusion_stats_counts_correctly() -> None:
@@ -92,6 +100,71 @@ def test_published_report_numbers_regression() -> None:
     assert weighted_f1 == pytest.approx(report["weighted_f1"])
 
 
+def test_roc_auc_perfect_separation() -> None:
+    """All positives scored above all negatives gives AUC 1.0."""
+    assert _roc_auc([1, 1, 0, 0], [0.9, 0.8, 0.2, 0.1]) == pytest.approx(1.0)
+
+
+def test_roc_auc_reversed_scores() -> None:
+    """All positives scored below all negatives gives AUC 0.0."""
+    assert _roc_auc([1, 1, 0, 0], [0.1, 0.2, 0.8, 0.9]) == pytest.approx(0.0)
+
+
+def test_roc_auc_hand_case_with_ties() -> None:
+    """Hand-computed AUC for interleaved scores, including one tie.
+
+    Positives: 0.9, 0.7, 0.5; Negatives: 0.7, 0.3. The tied 0.7 pair counts as
+    half a win each: wins = (1 vs 0.7) + (1 vs 0.3) + (0.7 vs 0.7 as 0.5)
+    + (0.7 vs 0.3) + (0.5 vs 0.3) = 4.5 → AUC = 4.5/6 = 0.75.
+    """
+    auc = _roc_auc([1, 1, 1, 0, 0], [0.9, 0.7, 0.5, 0.7, 0.3])
+    assert auc == pytest.approx(0.75)
+
+
+def test_roc_auc_single_class_returns_none() -> None:
+    """AUC is undefined with only one class present."""
+    assert _roc_auc([1, 1], [0.4, 0.6]) is None
+    assert _roc_auc([0, 0], [0.4, 0.6]) is None
+    assert _roc_auc([], []) is None
+
+
+def test_average_precision_hand_case() -> None:
+    """AP = mean precision at each positive over descending scores.
+
+    Sorted desc: y=[1,1,0,1,0] → precisions at positives: 1/1, 2/2, 3/4 →
+    AP = (1 + 1 + 0.75)/3 = 0.9166…
+    """
+    ap = _average_precision([1, 1, 0, 1, 0], [0.9, 0.8, 0.7, 0.6, 0.5])
+    assert ap == pytest.approx(11 / 12)
+
+
+def test_average_precision_no_positives_returns_none() -> None:
+    """AP is undefined without positives."""
+    assert _average_precision([0, 0], [0.4, 0.6]) is None
+
+
+def test_threshold_sweep_prefers_f1_optimal_point() -> None:
+    """Sweep finds the F1-optimal threshold over unique scores + 0.5.
+
+    y_true=[1,1,1,0,0,0] with scores [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]: the
+    threshold 0.7 predicts all three positives correctly (perfect split), so
+    macro F1 = 1.0 and accuracy = 1.0.
+    """
+    threshold, best_f1, accuracy = _threshold_sweep(
+        [1, 1, 1, 0, 0, 0], [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
+    )
+    assert threshold == pytest.approx(0.7)
+    assert best_f1 == pytest.approx(1.0)
+    assert accuracy == pytest.approx(1.0)
+
+
+def test_threshold_sweep_includes_default_half() -> None:
+    """0.5 is always evaluated even when absent from the scores."""
+    threshold, _, _ = _threshold_sweep([1, 0], [0.8, 0.2])
+    assert 0.0 <= threshold <= 1.0
+    assert _threshold_sweep([], []) == (0.0, 0.0, 0.0)
+
+
 def test_evaluate_checkpoint_contract_and_explicit_test_directory(
     tmp_path: Path,
 ) -> None:
@@ -129,6 +202,10 @@ def test_evaluate_checkpoint_contract_and_explicit_test_directory(
     assert result["labels"] == list(CLASSIFIER_LABELS)
     assert result["split_source"] == "test_dir"
     assert result["per_class_support"] == {"cat": 1, "not_cat": 1}
+    assert 0.0 <= result["best_f1_threshold"] <= 1.0
+    assert 0.0 <= result["best_f1"] <= 1.0
+    assert 0.0 <= result["accuracy_at_best_f1_threshold"] <= 1.0
+    assert "roc_auc" in result and "average_precision" in result
     assert saved["dataset_hash"] is None
     assert saved["split_hash"] is None
     assert saved["model_sha256"]
