@@ -261,7 +261,7 @@ from PIL import Image
 # Load model
 from model import cats_model
 model = cats_model(num_classes=2, backbone='resnet18', pretrained=False)
-model.load_state_dict(torch.load('classifier.pt', map_location='cpu'))
+model.load_state_dict(torch.load('classifier.pt', map_location='cpu', weights_only=True))
 model.eval()
 
 # Preprocess
@@ -292,7 +292,7 @@ from PIL import Image
 
 # Load model
 model = tinydit_128(num_classes=13)
-checkpoint = torch.load('model.pt', map_location='cpu')
+checkpoint = torch.load('model.pt', map_location='cpu', weights_only=True)
 model.load_state_dict(checkpoint['model'])
 model.eval()
 

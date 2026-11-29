@@ -108,7 +108,6 @@ py-modules = [
   "train",
   "train_dit",
   "training_state",
-  "upload_to_hub",
   "upload_to_huggingface",
   "validate_model",
   "verify_checkpoint",

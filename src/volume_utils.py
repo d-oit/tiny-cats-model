@@ -155,13 +155,12 @@ def get_volume_usage(volume: modal.Volume, path: str = "/") -> dict[str, Any]:
         size = result.stdout.strip().split()[0]
 
         result = subprocess.run(
-            ["find", path, "-type", "f", "|", "wc", "-l"],
+            ["find", path, "-type", "f"],
             capture_output=True,
             text=True,
-            shell=True,
             check=True,
         )
-        file_count = int(result.stdout.strip())
+        file_count = sum(1 for line in result.stdout.splitlines() if line)
 
         return {"path": path, "size": size, "file_count": file_count}
 
