@@ -86,6 +86,86 @@ def _aggregate_f1(f1s: list[float], support: list[int]) -> tuple[float, float]:
     return macro_f1, weighted_f1
 
 
+def _roc_auc(y_true: list[int], scores: list[float]) -> float | None:
+    """Binary ROC-AUC via the Mann-Whitney rank statistic (exact, tie-safe).
+
+    Returns None when only one class is present (AUC is undefined).
+    """
+    pos = [score for truth, score in zip(y_true, scores) if truth == 1]
+    neg = [score for truth, score in zip(y_true, scores) if truth == 0]
+    if not pos or not neg:
+        return None
+    order = sorted(range(len(scores)), key=lambda i: scores[i])
+    ranks = [0.0] * len(scores)
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and scores[order[j + 1]] == scores[order[i]]:
+            j += 1
+        average_rank = (i + j) / 2 + 1
+        for k in range(i, j + 1):
+            ranks[order[k]] = average_rank
+        i = j + 1
+    rank_sum = sum(ranks[idx] for idx, truth in enumerate(y_true) if truth == 1)
+    n_pos, n_neg = len(pos), len(neg)
+    return (rank_sum - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+
+
+def _average_precision(y_true: list[int], scores: list[float]) -> float | None:
+    """Binary average precision (step-wise PR-AUC over sorted thresholds).
+
+    AP = mean of precision@k at each positive, sorted by descending score.
+    Returns None when no positives are present (AP is undefined).
+    """
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+    n_pos = sum(y_true)
+    if n_pos == 0:
+        return None
+    tp = 0
+    ap = 0.0
+    for rank, idx in enumerate(order, start=1):
+        tp += y_true[idx]
+        if y_true[idx] == 1:
+            ap += tp / rank
+    return ap / n_pos
+
+
+def _threshold_sweep(
+    y_true: list[int], scores: list[float]
+) -> tuple[float, float, float]:
+    """Return (best threshold, best macro F1, accuracy at best threshold).
+
+    Sweeps every unique score as an operating threshold (predict positive when
+    score >= threshold) and reports the F1-optimal operating point.
+    """
+    if not y_true:
+        return 0.0, 0.0, 0.0
+    thresholds = sorted(set(scores) | {0.5})
+    best_threshold = 0.5
+    best_f1 = -1.0
+    best_accuracy = 0.0
+    for threshold in thresholds:
+        preds = [1 if score >= threshold else 0 for score in scores]
+        tp = sum(1 for t, p in zip(y_true, preds) if t == 1 and p == 1)
+        fp = sum(1 for t, p in zip(y_true, preds) if t == 0 and p == 1)
+        fn = sum(1 for t, p in zip(y_true, preds) if t == 1 and p == 0)
+        tn = sum(1 for t, p in zip(y_true, preds) if t == 0 and p == 0)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        f1_pos = (
+            2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        )
+        n = len(y_true)
+        f1_neg = 2 * tn / (2 * tn + fp + fn) if (2 * tn + fp + fn) else 0.0
+        macro_f1 = (f1_pos + f1_neg) / 2
+        accuracy = (tp + tn) / n
+        if macro_f1 > best_f1:
+            best_f1 = macro_f1
+            best_threshold = threshold
+            best_accuracy = accuracy
+    return best_threshold, best_f1, best_accuracy
+
+
 def evaluate(
     data_dir: str = "data/cats",
     checkpoint: str = "cats_model.pt",
@@ -152,11 +232,13 @@ def evaluate(
         dtype=torch.long,
         device=device,
     )
+    positive_index = labels.index(CLASSIFIER_LABELS[0])
     model = model.to(device)
     model.eval()
     all_labels: list[int] = []
     all_preds: list[int] = []
     pred_confidences: list[float] = []
+    positive_scores: list[float] = []
     with torch.no_grad():
         for xb, yb in loader:
             xb, yb = xb.to(device), yb.to(device)
@@ -168,6 +250,7 @@ def evaluate(
                 all_labels.append(label.item())
                 all_preds.append(pred.item())
                 pred_confidences.append(row[pred].item())
+                positive_scores.append(row[positive_index].item())
 
     if len(labels) != metadata_classes or any(
         label < 0 or label >= metadata_classes for label in all_labels + all_preds
@@ -189,6 +272,12 @@ def evaluate(
     precisions, recalls, f1s = _per_class_prf(confusion_matrix)
     support = [per_class_total[name] for name in labels]
     macro_f1, weighted_f1 = _aggregate_f1(f1s, support)
+    binary_truth = [1 if label == positive_index else 0 for label in all_labels]
+    roc_auc = _roc_auc(binary_truth, positive_scores)
+    average_precision = _average_precision(binary_truth, positive_scores)
+    best_threshold, best_f1, accuracy_at_best = _threshold_sweep(
+        binary_truth, positive_scores
+    )
 
     data_root = Path(test_dir) if test_dir is not None else Path(data_dir)
     paths: list[str] = []
@@ -217,6 +306,14 @@ def evaluate(
     print(f"Overall accuracy: {accuracy:.4f} ({correct}/{total})")
     for name in labels:
         print(f"  {name}: {per_class[name]:.4f} (support={per_class_total[name]})")
+    if roc_auc is not None:
+        print(f"  ROC-AUC: {roc_auc:.4f}")
+    if average_precision is not None:
+        print(f"  PR-AUC (average precision): {average_precision:.4f}")
+    print(
+        f"  Best F1 threshold on P({CLASSIFIER_LABELS[0]}): "
+        f"{best_threshold:.4f} (macro F1={best_f1:.4f}, accuracy={accuracy_at_best:.4f})"
+    )
     report_data = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "checkpoint": checkpoint,
@@ -239,6 +336,11 @@ def evaluate(
         "f1": {name: f1s[i] for i, name in enumerate(labels)},
         "macro_f1": macro_f1,
         "weighted_f1": weighted_f1,
+        "roc_auc": roc_auc,
+        "average_precision": average_precision,
+        "best_f1_threshold": best_threshold,
+        "best_f1": best_f1,
+        "accuracy_at_best_f1_threshold": accuracy_at_best,
         "confusion_matrix": confusion_matrix,
         "num_failures": num_failures,
         "image_paths": paths,
