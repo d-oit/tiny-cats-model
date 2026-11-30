@@ -13,6 +13,8 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -139,3 +141,132 @@ def test_existing_data_is_reused_without_force_download(
 
 def pytest_fail() -> bool:  # pragma: no cover - only reached on regression
     raise AssertionError("no push/subprocess expected in this path")
+
+
+class TestHubProgressGate:
+    """issue #231: a silent end-of-run push failure must fail the session."""
+
+    @staticmethod
+    def _write_state(checkpoint_dir: Path, completed: int, converged: bool) -> None:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+        document = {"completed_steps": completed, "experiment_id": "exp"}
+        if converged:
+            document["converged"] = True
+        (checkpoint_dir / "training_state.json").write_text(json.dumps(document))
+
+    def _pointer(self, monkeypatch, completed: int) -> None:
+        import gpu_pool
+
+        monkeypatch.setattr(
+            gpu_pool,
+            "fetch_pool_pointer",
+            lambda *a, **k: {"completed_steps": completed},
+        )
+
+    def test_fails_when_the_push_never_reached_the_hub(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # Trained to 663,500 but the Hub pointer is stuck at 660,000: the
+        # exact zero-progress stall of issue #231.
+        self._write_state(tmp_path, completed=663_500, converged=False)
+        self._pointer(monkeypatch, completed=660_000)
+
+        with pytest.raises(RuntimeError, match="never reached the Hub"):
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+
+    def test_fails_when_the_resume_trained_nothing(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        self._write_state(tmp_path, completed=660_000, converged=False)
+        self._pointer(monkeypatch, completed=660_000)
+
+        with pytest.raises(RuntimeError, match="trained nothing"):
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+
+    def test_partial_progress_that_was_pushed_verifies(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        # Short of the target is fine (the CI gates reaching it) as long as
+        # the pointer moved past where the session started.
+        self._write_state(tmp_path, completed=663_500, converged=False)
+        self._pointer(monkeypatch, completed=663_500)
+
+        assert (
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+            == "verified"
+        )
+
+    def test_converged_short_of_target_verifies(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        self._write_state(tmp_path, completed=660_000, converged=True)
+        self._pointer(monkeypatch, completed=660_000)
+
+        assert (
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+            == "verified"
+        )
+
+    def test_missing_state_is_not_fatal(self, tmp_path: Path, monkeypatch) -> None:
+        import gpu_pool
+
+        monkeypatch.setattr(
+            gpu_pool, "fetch_pool_pointer", lambda *a, **k: pytest_fail()
+        )
+
+        assert (
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+            == "skipped"
+        )
+
+    def test_unreadable_pointer_is_not_fatal(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import gpu_pool
+
+        def boom(*args: object, **kwargs: object) -> dict:
+            raise RuntimeError("hub down")
+
+        monkeypatch.setattr(gpu_pool, "fetch_pool_pointer", boom)
+        self._write_state(tmp_path, completed=663_500, converged=False)
+
+        assert (
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+            == "unavailable"
+        )

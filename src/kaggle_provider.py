@@ -665,6 +665,11 @@ def wait_for_kernel(
         sleep(poll_interval_seconds)
 
 
+LOG_FETCH_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
+LOG_FETCH_ATTEMPTS = 5
+LOG_FETCH_RETRY_DELAY_SECONDS = 30
+
+
 def fetch_kernel_logs(
     api: Any,
     kernel_id: str,
@@ -672,25 +677,51 @@ def fetch_kernel_logs(
     download_dir: str | Path,
     log_file: str | Path,
     tail_lines: int = 40,
+    attempts: int = LOG_FETCH_ATTEMPTS,
+    retry_delay_seconds: float = LOG_FETCH_RETRY_DELAY_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> Path | None:
     """Download ``*.log`` outputs and mirror them into ``log_file``.
 
     Only logs are fetched: the training outputs (checkpoints) travel through
     the HF Hub, and pulling them back would move hundreds of megabytes.
     Returns the written log path, or None when no log was available.
+
+    ``ListKernelSessionOutput`` answers 429 for a burst of slices (every
+    stalled run of 2026-11 lost its only diagnostic to a single one-shot
+    call), so transient statuses are retried with a delay; other errors
+    (auth, missing kernel) fail after the first attempt.
     """
     download_dir = Path(download_dir)
     download_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        # Kaggle treats file_pattern as a *regex*: "*.log" raises
-        # "nothing to repeat at position 0" and loses the only diagnostic a
-        # failed kernel leaves behind.
-        api.kernels_output(
-            kernel_id, path=str(download_dir), file_pattern=r".*\.log$", force=True
-        )
-    except Exception as exc:
-        logger.warning("could not fetch kernel logs: %s", exc)
-        return None
+    for attempt in range(1, attempts + 1):
+        try:
+            # Kaggle treats file_pattern as a *regex*: "*.log" raises
+            # "nothing to repeat at position 0" and loses the only diagnostic
+            # a failed kernel leaves behind.
+            api.kernels_output(
+                kernel_id,
+                path=str(download_dir),
+                file_pattern=r".*\.log$",
+                force=True,
+            )
+            break
+        except Exception as exc:
+            if (
+                _http_status(exc) not in LOG_FETCH_RETRYABLE_STATUSES
+                or attempt == attempts
+            ):
+                logger.warning("could not fetch kernel logs: %s", exc)
+                return None
+            logger.warning(
+                "kernel log fetch throttled (HTTP %s, attempt %s/%s); "
+                "retrying in %.0fs",
+                _http_status(exc),
+                attempt,
+                attempts,
+                retry_delay_seconds,
+            )
+            sleep(retry_delay_seconds)
 
     candidates = sorted(
         download_dir.rglob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True

@@ -48,6 +48,7 @@ sys.path.insert(0, str(_project_root / "src"))
 from slice_runtime import (  # noqa: E402
     pull_resume_checkpoint,
     push_progress_backstop,
+    verify_hub_progress,
 )
 
 # Kaggle-specific paths
@@ -481,6 +482,25 @@ def main() -> int:
                 f"(limited GPU memory: {gpu_mem:.1f} GB)"
             )
 
+    # Baseline for the post-run Hub-progress gate: the pointer the session
+    # started from, so "advanced but short of target" is not mistaken for
+    # "trained nothing".
+    hub_previous_steps: int | None = None
+    if not args.no_hub_push and args.hub_push_interval > 0:
+        try:
+            from gpu_pool import fetch_pool_pointer
+
+            pointer = fetch_pool_pointer(
+                args.hub_repo, args.experiment_id, token=args.hub_token
+            )
+            hub_previous_steps = (
+                int(pointer["completed_steps"])
+                if pointer and pointer.get("completed_steps") is not None
+                else None
+            )
+        except Exception as exc:
+            logger.warning(f"Could not read the Hub pointer before training: {exc}")
+
     # Run training
     start_time = time.time()
 
@@ -553,6 +573,7 @@ def main() -> int:
         logger.error(f"Training failed: {e}", exc_info=True)
         return 1
     finally:
+        training_succeeded = sys.exc_info() == (None, None, None)
         # Canonical safety net: covers a run that died between push intervals
         # (the trainer's own pushes are interval-boundary only).
         if not args.no_hub_push:
@@ -563,6 +584,19 @@ def main() -> int:
                 hub_push_interval=args.hub_push_interval,
                 token=args.hub_token,
             )
+            # A session whose checkpoint never reached the Hub must fail the
+            # kernel loudly: the trainer only warns on push errors, so without
+            # this gate a broken write path (token, quota) reports a clean
+            # zero-progress COMPLETE while the campaign stalls (issue #231).
+            if training_succeeded and args.hub_push_interval > 0:
+                verify_hub_progress(
+                    checkpoint_dir=checkpoint_dir,
+                    hub_repo=args.hub_repo,
+                    experiment_id=args.experiment_id,
+                    target_steps=args.steps,
+                    previous_steps=hub_previous_steps,
+                    token=args.hub_token,
+                )
 
 
 if __name__ == "__main__":
