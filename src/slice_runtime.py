@@ -73,7 +73,7 @@ def push_progress_backstop(
         if not path.is_file():
             continue
         try:
-            push_checkpoint_to_hub(
+            pushed_ok = push_checkpoint_to_hub(
                 checkpoint_path=path,
                 hub_repo=hub_repo,
                 checkpoint_name=name,
@@ -82,7 +82,11 @@ def push_progress_backstop(
                 completed_steps=completed,
                 training_state_path=state_path,
             )
-            pushed += 1
+            if pushed_ok:
+                pushed += 1
+            else:
+                failed += 1
+                logger.warning(f"Backstop push failed for {name}")
         except Exception as exc:
             failed += 1
             logger.warning(f"Backstop push failed for {name}: {exc}")
@@ -147,10 +151,14 @@ def verify_hub_progress(
     if pointer is None:
         logger.warning("No pool pointer on the Hub; not verifying")
         return "skipped"
-    try:
-        remote = int(pointer.get("completed_steps", -1))
-    except (TypeError, ValueError):
+    remote_value = pointer.get("completed_steps")
+    if remote_value is None:
         logger.warning("Hub pointer has no readable completed_steps; not verifying")
+        return "unavailable"
+    try:
+        remote = int(remote_value)
+    except (TypeError, ValueError):
+        logger.warning("Hub pointer has an unreadable completed_steps; not verifying")
         return "unavailable"
 
     if remote < completed:
