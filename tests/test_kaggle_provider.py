@@ -884,3 +884,99 @@ class TestCli:
             ]
         )
         assert code == EXIT_TIMEOUT
+
+
+class ThrottleApi:
+    """kernels_output answers 429 a fixed number of times, then serves."""
+
+    def __init__(self, *, throttles: int, log_text: str) -> None:
+        self.throttles = throttles
+        self.log_text = log_text
+        self.calls = 0
+
+    def kernels_output(
+        self,
+        kernel: str,
+        path: str,
+        file_pattern: str | None = None,
+        force: bool = False,
+    ) -> tuple[list[str], str]:
+        self.calls += 1
+        if self.calls <= self.throttles:
+            raise HTTPError(429)
+        target = Path(path) / "slice.log"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(self.log_text)
+        return ([], "")
+
+
+class HTTPError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"HTTP {status}")
+        self.status = status
+
+
+class TestLogFetchRetry:
+    def test_throttled_fetch_is_retried(self, tmp_path: Path) -> None:
+        api = ThrottleApi(throttles=2, log_text="step 665000\n")
+        sleeps: list[float] = []
+
+        result = fetch_kernel_logs(
+            api,
+            "d-oit/slice",
+            download_dir=tmp_path / "out",
+            log_file=tmp_path / "l.log",
+            retry_delay_seconds=5.0,
+            sleep=sleeps.append,
+        )
+
+        assert result == tmp_path / "l.log"
+        assert api.calls == 3
+        assert sleeps == [5.0, 5.0]
+        assert "step 665000" in (tmp_path / "l.log").read_text()
+
+    def test_persistent_throttle_exhausts_attempts(self, tmp_path: Path) -> None:
+        api = ThrottleApi(throttles=99, log_text="unused")
+        sleeps: list[float] = []
+
+        result = fetch_kernel_logs(
+            api,
+            "d-oit/slice",
+            download_dir=tmp_path / "out",
+            log_file=tmp_path / "l.log",
+            attempts=3,
+            retry_delay_seconds=1.0,
+            sleep=sleeps.append,
+        )
+
+        assert result is None
+        assert api.calls == 3
+        assert sleeps == [1.0, 1.0]
+
+    def test_non_retryable_error_is_not_retried(self, tmp_path: Path) -> None:
+        calls: list[int] = []
+
+        class NotFoundApi:
+            def kernels_output(
+                self,
+                kernel: str,
+                path: str,
+                file_pattern: str | None = None,
+                force: bool = False,
+            ) -> tuple[list[str], str]:
+                calls.append(1)
+                raise HTTPError(404)
+
+        sleeps: list[float] = []
+        result = fetch_kernel_logs(
+            NotFoundApi(),
+            "d-oit/slice",
+            download_dir=tmp_path / "out",
+            log_file=tmp_path / "l.log",
+            retry_delay_seconds=1.0,
+            sleep=sleeps.append,
+        )
+
+        assert result is None
+        assert calls == [1]
+        assert sleeps == []
