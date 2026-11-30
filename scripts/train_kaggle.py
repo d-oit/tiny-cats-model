@@ -503,6 +503,7 @@ def main() -> int:
 
     # Run training
     start_time = time.time()
+    training_succeeded = False
 
     try:
         from train_dit import train_dit_local
@@ -564,6 +565,7 @@ def main() -> int:
             "Download checkpoints before session ends: Kaggle → Output → checkpoints/"
         )
 
+        training_succeeded = True
         return 0
 
     except KeyboardInterrupt:
@@ -573,7 +575,6 @@ def main() -> int:
         logger.error(f"Training failed: {e}", exc_info=True)
         return 1
     finally:
-        training_succeeded = sys.exc_info() == (None, None, None)
         # Canonical safety net: covers a run that died between push intervals
         # (the trainer's own pushes are interval-boundary only).
         if not args.no_hub_push:
@@ -588,6 +589,8 @@ def main() -> int:
             # kernel loudly: the trainer only warns on push errors, so without
             # this gate a broken write path (token, quota) reports a clean
             # zero-progress COMPLETE while the campaign stalls (issue #231).
+            # Only gated on successful training — a failed or interrupted run
+            # must keep its own exit code, not a verification error.
             if training_succeeded and args.hub_push_interval > 0:
                 verify_hub_progress(
                     checkpoint_dir=checkpoint_dir,

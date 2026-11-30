@@ -11,7 +11,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -93,6 +93,24 @@ def test_missing_state_is_not_fatal(tmp_path: Path, monkeypatch) -> None:
         hub_repo="d-oit/tiny-cats-model",
         experiment_id="dit-breed-conditioned-v4",
         hub_push_interval=5_000,
+    )
+
+
+def test_failed_push_reports_failed_outcome(tmp_path: Path, monkeypatch) -> None:
+    """A False return from push_checkpoint_to_hub is a failure, not a push."""
+    import gpu_pool
+
+    monkeypatch.setattr(gpu_pool, "push_checkpoint_to_hub", lambda **kwargs: False)
+    _write_state(tmp_path, completed=531_238)
+
+    assert (
+        slice_runtime.push_progress_backstop(
+            checkpoint_dir=tmp_path,
+            hub_repo="d-oit/tiny-cats-model",
+            experiment_id="dit-breed-conditioned-v4",
+            hub_push_interval=5_000,
+        )
+        == "failed"
     )
 
 
@@ -249,9 +267,7 @@ class TestHubProgressGate:
             == "skipped"
         )
 
-    def test_unreadable_pointer_is_not_fatal(
-        self, tmp_path: Path, monkeypatch
-    ) -> None:
+    def test_unreadable_pointer_is_not_fatal(self, tmp_path: Path, monkeypatch) -> None:
         import gpu_pool
 
         def boom(*args: object, **kwargs: object) -> dict:
@@ -270,3 +286,111 @@ class TestHubProgressGate:
             )
             == "unavailable"
         )
+
+    def test_pointer_without_completed_steps_is_not_fatal(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        import gpu_pool
+
+        monkeypatch.setattr(gpu_pool, "fetch_pool_pointer", lambda *a, **k: {})
+        self._write_state(tmp_path, completed=663_500, converged=False)
+
+        assert (
+            slice_runtime.verify_hub_progress(
+                checkpoint_dir=tmp_path,
+                hub_repo="d-oit/tiny-cats-model",
+                experiment_id="dit-breed-conditioned-v4",
+                target_steps=675_000,
+                previous_steps=660_000,
+            )
+            == "unavailable"
+        )
+
+
+class TestFinallyGate:
+    """The post-run gate must key off training success, not exc_info state."""
+
+    @staticmethod
+    def _patch_common(monkeypatch, tmp_path: Path) -> None:
+        import gpu_pool
+
+        monkeypatch.setattr(sys, "argv", ["train_kaggle.py"])
+        monkeypatch.setattr(
+            train_kaggle,
+            "detect_kaggle_environment",
+            lambda: {
+                "is_kaggle": False,
+                "gpu_name": "none",
+                "gpu_memory_gb": 0.0,
+                "internet_enabled": False,
+                "session_limit_hours": 0.0,
+                "has_gpu": False,
+            },
+        )
+        monkeypatch.setattr(
+            train_kaggle,
+            "setup_kaggle_dirs",
+            lambda: (tmp_path / "data", tmp_path / "ckpt"),
+        )
+        monkeypatch.setattr(train_kaggle, "prepare_kaggle_data", lambda *a, **k: True)
+        monkeypatch.setattr(gpu_pool, "fetch_pool_pointer", lambda *a, **k: None)
+
+    @staticmethod
+    def _fake_train_dit(monkeypatch, behavior) -> None:
+        fake_dit = ModuleType("train_dit")
+        fake_dit.train_dit_local = behavior  # type: ignore[attr-defined]
+        monkeypatch.setitem(sys.modules, "train_dit", fake_dit)
+
+    def test_failed_training_keeps_its_exit_code(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        verify_calls: list[dict] = []
+        self._patch_common(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            train_kaggle,
+            "verify_hub_progress",
+            lambda **kwargs: verify_calls.append(kwargs) or "verified",
+        )
+
+        def boom(**kwargs: object) -> float:
+            raise RuntimeError("training exploded")
+
+        self._fake_train_dit(monkeypatch, boom)
+
+        assert train_kaggle.main() == 1
+        assert verify_calls == []
+
+    def test_interrupted_training_keeps_its_exit_code(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        verify_calls: list[dict] = []
+        self._patch_common(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            train_kaggle,
+            "verify_hub_progress",
+            lambda **kwargs: verify_calls.append(kwargs) or "verified",
+        )
+
+        def interrupt(**kwargs: object) -> float:
+            raise KeyboardInterrupt
+
+        self._fake_train_dit(monkeypatch, interrupt)
+
+        assert train_kaggle.main() == 130
+        assert verify_calls == []
+
+    def test_successful_training_runs_the_gate(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        verify_calls: list[dict] = []
+        self._patch_common(monkeypatch, tmp_path)
+        monkeypatch.setattr(
+            train_kaggle,
+            "verify_hub_progress",
+            lambda **kwargs: verify_calls.append(kwargs) or "verified",
+        )
+        self._fake_train_dit(monkeypatch, lambda **kwargs: 1.5)
+
+        assert train_kaggle.main() == 0
+        assert len(verify_calls) == 1
+        assert verify_calls[0]["target_steps"] == 30_000
