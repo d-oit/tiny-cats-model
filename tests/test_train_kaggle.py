@@ -341,16 +341,20 @@ class TestFinallyGate:
         fake_dit.train_dit_local = behavior  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "train_dit", fake_dit)
 
+    @staticmethod
+    def _record_verify(monkeypatch, verify_calls: list[dict]) -> None:
+        def fake_verify(**kwargs: object) -> str:
+            verify_calls.append(kwargs)
+            return "verified"
+
+        monkeypatch.setattr(train_kaggle, "verify_hub_progress", fake_verify)
+
     def test_failed_training_keeps_its_exit_code(
         self, tmp_path: Path, monkeypatch
     ) -> None:
         verify_calls: list[dict] = []
         self._patch_common(monkeypatch, tmp_path)
-        monkeypatch.setattr(
-            train_kaggle,
-            "verify_hub_progress",
-            lambda **kwargs: verify_calls.append(kwargs) or "verified",
-        )
+        self._record_verify(monkeypatch, verify_calls)
 
         def boom(**kwargs: object) -> float:
             raise RuntimeError("training exploded")
@@ -365,11 +369,7 @@ class TestFinallyGate:
     ) -> None:
         verify_calls: list[dict] = []
         self._patch_common(monkeypatch, tmp_path)
-        monkeypatch.setattr(
-            train_kaggle,
-            "verify_hub_progress",
-            lambda **kwargs: verify_calls.append(kwargs) or "verified",
-        )
+        self._record_verify(monkeypatch, verify_calls)
 
         def interrupt(**kwargs: object) -> float:
             raise KeyboardInterrupt
@@ -384,11 +384,7 @@ class TestFinallyGate:
     ) -> None:
         verify_calls: list[dict] = []
         self._patch_common(monkeypatch, tmp_path)
-        monkeypatch.setattr(
-            train_kaggle,
-            "verify_hub_progress",
-            lambda **kwargs: verify_calls.append(kwargs) or "verified",
-        )
+        self._record_verify(monkeypatch, verify_calls)
         self._fake_train_dit(monkeypatch, lambda **kwargs: 1.5)
 
         assert train_kaggle.main() == 0
