@@ -1,115 +1,104 @@
 import { useState } from "react";
 
-import { GENERATOR_CONFIG, CAT_BREEDS } from "../../constants";
-import { useGeneration } from "../../hooks/useGeneration";
-import type { GenerationProgress } from "../../engine/generation.worker";
-import { imageDataToCanvas } from "../../utils/imageUtils";
-
+import { MAX_GENERATOR_SEED } from "../../api/generatorApi";
+import { CAT_BREEDS } from "../../constants";
 import {
-  Typography,
+  GENERATOR_API_UNCONFIGURED_MESSAGE,
+  useGeneration,
+} from "../../hooks/useGeneration";
+
+import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
+import DownloadIcon from "@mui/icons-material/Download";
+import RefreshIcon from "@mui/icons-material/Refresh";
+import ReplayIcon from "@mui/icons-material/Replay";
+import {
+  Alert,
   Box,
   Button,
-  Paper,
-  LinearProgress,
-  Alert,
-  Slider,
-  FormControl,
-  InputLabel,
-  Select,
-  MenuItem,
-  TextField,
-  Grid,
   Card,
-  CardMedia
+  CardMedia,
+  FormControl,
+  Grid,
+  InputLabel,
+  LinearProgress,
+  MenuItem,
+  Paper,
+  Select,
+  TextField,
+  Typography,
 } from "@mui/material";
-import AutoFixHighIcon from "@mui/icons-material/AutoFixHigh";
-import RefreshIcon from "@mui/icons-material/Refresh";
-import DownloadIcon from "@mui/icons-material/Download";
 
 export default function GeneratePage() {
-  const {
-    ready,
-    status,
-    error: modelError,
-    provider,
-    source,
-    retry,
-    generate,
-  } = useGeneration();
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [generatedImage, setGeneratedImage] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [progress, setProgress] = useState<GenerationProgress | null>(null);
+  const { apiUrl, status, generate } = useGeneration();
+  const configured = Boolean(apiUrl);
+  const isGenerating = status.kind === "generating";
+  const coldStart = status.kind === "generating" && status.coldStart;
 
-  // Generation parameters
+  const [accessToken, setAccessToken] = useState("");
   const [breedIndex, setBreedIndex] = useState<number>(0);
-  const [steps, setSteps] = useState<number>(GENERATOR_CONFIG.defaultSteps);
-  const [cfgScale, setCfgScale] = useState<number>(GENERATOR_CONFIG.defaultCfgScale);
-  const [seedInput, setSeedInput] = useState<string>("");
+  const [seedInput, setSeedInput] = useState("");
+  const [inputError, setInputError] = useState<string | null>(null);
 
-  const parsedSeed = (): number | undefined => {
-    if (seedInput.trim() === "") return undefined;
+  const [generatedImage, setGeneratedImage] = useState<string | null>(null);
+  const [lastSeed, setLastSeed] = useState<number | null>(null);
+  const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
+
+  const parsedSeed = (): number | null => {
+    if (seedInput.trim() === "") return null;
     const value = Number(seedInput);
-    if (!Number.isInteger(value) || value < 0) {
-      throw new Error("Noise seed must be a non-negative integer (or blank for random).");
+    if (!Number.isInteger(value) || value < 0 || value > MAX_GENERATOR_SEED) {
+      throw new Error(
+        `Noise seed must be a non-negative integer up to ${MAX_GENERATOR_SEED} (or blank for server-chosen).`
+      );
     }
     return value;
   };
 
   const handleGenerate = async () => {
-    if (!ready || isGenerating) return;
+    if (isGenerating || !configured) return;
 
-    setError(null);
-    setProgress(null);
-
-    let noiseSeed: number | undefined;
+    let seed: number | null;
     try {
-      noiseSeed = parsedSeed();
+      seed = parsedSeed();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid noise seed");
+      setInputError(err instanceof Error ? err.message : "Invalid seed");
       return;
     }
+    setInputError(null);
 
-    setIsGenerating(true);
     try {
-      const result = await generate(
-        { breedIndex, steps, cfgScale, noiseSeed },
-        (update) => setProgress(update)
-      );
-
-      const canvas = imageDataToCanvas(
-        result.imageData,
-        result.imageData.width,
-        result.imageData.height
-      );
-      setGeneratedImage(canvas.toDataURL("image/png"));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Generation failed");
-    } finally {
-      setIsGenerating(false);
-      setProgress(null);
+      const result = await generate({ breedIndex, seed }, accessToken);
+      if (generatedImage) URL.revokeObjectURL(generatedImage);
+      setGeneratedImage(URL.createObjectURL(result.image));
+      setLastSeed(result.seed);
+      setGenerationSeconds(result.generationSeconds);
+    } catch {
+      // API errors are surfaced through `status`; keep the previous image.
     }
   };
 
-  const handleResetNoise = () => {
-    setSeedInput(String(Math.floor(Math.random() * 1000000)));
-    setGeneratedImage(null);
-    setProgress(null);
-    setError(null);
+  const handleRandomizeSeed = () => {
+    setSeedInput(String(Math.floor(Math.random() * (MAX_GENERATOR_SEED + 1))));
   };
+
+  const handleReuseSeed = () => {
+    if (lastSeed !== null) setSeedInput(String(lastSeed));
+  };
+
+  const breedName = CAT_BREEDS.find((b) => b.index === breedIndex)?.name || "Other";
 
   const handleDownload = () => {
     if (!generatedImage) return;
-
+    const stem = breedName.toLowerCase().replace(/\s+/g, "_");
     const link = document.createElement("a");
     link.href = generatedImage;
-    link.download = `cat_${CAT_BREEDS[breedIndex]?.name.toLowerCase().replace(/\s+/g, "_")}_${Date.now()}.png`;
+    link.download = `cat_${stem}_seed_${lastSeed ?? "random"}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
   };
 
-  const breedName = CAT_BREEDS.find(b => b.index === breedIndex)?.name || "Random";
+  const errorMessage = inputError ?? (status.kind === "error" ? status.error.message : null);
 
   return (
     <>
@@ -117,41 +106,32 @@ export default function GeneratePage() {
         <Typography variant="h3" fontWeight="400" sx={{ mt: 1, mb: 2, letterSpacing: "-0.02em" }}>
           Cat Image Generator
         </Typography>
-        <Typography variant="body1" component="div"
+        <Typography
+          variant="body1"
+          component="div"
           sx={{
             fontSize: "1.125rem",
             lineHeight: 1.75,
             textAlign: "left",
             paddingLeft: "1em",
             paddingRight: "1em",
-            maxWidth: "1100px"
+            maxWidth: "1100px",
           }}
         >
-          Generate cat images using the TinyDiT model with breed conditioning.
-          Running entirely locally in your browser using ONNX Runtime Web.
+          Generate cat images with the remote FLUX.1-schnell model (1024×1024, 4 steps,
+          guidance scale 0) hosted on Modal. No local model is downloaded; generation happens
+          on a remote GPU.
         </Typography>
-        {status === "loading" && (
+        {!configured && (
+          <Alert severity="error" sx={{ mt: 2, maxWidth: 900 }} data-testid="api-unconfigured-alert">
+            {GENERATOR_API_UNCONFIGURED_MESSAGE} No local fallback is available.
+          </Alert>
+        )}
+        {coldStart && (
           <Alert severity="info" sx={{ mt: 2, maxWidth: 900 }}>
-            Loading and verifying the generator model... This may take a moment (126 MB).
+            Cold start: the remote GPU may still be waking up, so this first generation can
+            take noticeably longer.
           </Alert>
-        )}
-        {modelError && (
-          <Alert
-            severity="error"
-            sx={{ mt: 2, maxWidth: 900 }}
-            action={
-              <Button color="inherit" size="small" onClick={retry}>
-                Retry
-              </Button>
-            }
-          >
-            {modelError}
-          </Alert>
-        )}
-        {ready && (
-          <Typography variant="caption" color="text.secondary" sx={{ mt: 1, pl: 1 }}>
-            Verified model · {source} · {provider?.toUpperCase()}
-          </Typography>
         )}
       </div>
 
@@ -164,22 +144,35 @@ export default function GeneratePage() {
             display: "flex",
             flexDirection: "column",
             minWidth: 350,
-            maxWidth: 450
+            maxWidth: 450,
           }}
         >
           <Typography variant="h6" gutterBottom>
             Generation Settings
           </Typography>
 
-          {/* Breed Selector */}
-          <FormControl fullWidth sx={{ mt: 2, mb: 3 }}>
+          <TextField
+            label="Access token"
+            type="password"
+            value={accessToken}
+            onChange={(event) => setAccessToken(event.target.value)}
+            disabled={!configured || isGenerating}
+            autoComplete="off"
+            size="small"
+            fullWidth
+            sx={{ mb: 2 }}
+            inputProps={{ "data-testid": "access-token" }}
+            helperText="Required. A private server token held only in memory, never stored."
+          />
+
+          <FormControl fullWidth sx={{ mb: 2 }}>
             <InputLabel id="breed-select-label">Cat Breed</InputLabel>
             <Select
               labelId="breed-select-label"
               value={breedIndex}
               label="Cat Breed"
               onChange={(e) => setBreedIndex(Number(e.target.value))}
-              disabled={isGenerating || !ready}
+              disabled={!configured || isGenerating}
               inputProps={{ "data-testid": "breed-select" }}
             >
               {CAT_BREEDS.map((breed) => (
@@ -190,71 +183,39 @@ export default function GeneratePage() {
             </Select>
           </FormControl>
 
-          {/* Steps Slider */}
-          <Box sx={{ mb: 3 }}>
-            <Typography variant="subtitle2" gutterBottom>
-              Sampling Steps: {steps}
-            </Typography>
-            <Slider
-              value={steps}
-              onChange={(_, value) => setSteps(Number(value))}
-              min={GENERATOR_CONFIG.minSteps}
-              max={GENERATOR_CONFIG.maxSteps}
-              step={5}
-              disabled={isGenerating || !ready}
-              valueLabelDisplay="auto"
-              aria-label="Sampling steps"
-            />
-            <Typography variant="caption" color="text.secondary">
-              More steps = better quality but slower
-            </Typography>
-          </Box>
-
-          {/* CFG Scale Slider */}
-          <Box sx={{ mb: 3 }}>
-            <Typography variant="subtitle2" gutterBottom>
-              Guidance Scale (CFG): {cfgScale.toFixed(1)}
-            </Typography>
-            <Slider
-              value={cfgScale}
-              onChange={(_, value) => setCfgScale(Number(value))}
-              min={GENERATOR_CONFIG.minCfgScale}
-              max={GENERATOR_CONFIG.maxCfgScale}
-              step={0.1}
-              disabled={isGenerating || !ready}
-              valueLabelDisplay="auto"
-              aria-label="Guidance scale"
-            />
-            <Typography variant="caption" color="text.secondary">
-              Higher = more adherence to breed, lower = more creative
-            </Typography>
-          </Box>
-
-          {/* Deterministic seed */}
           <TextField
-            label="Noise seed (blank = random)"
+            label="Seed (blank = server-chosen)"
             type="number"
             value={seedInput}
             onChange={(event) => setSeedInput(event.target.value)}
-            disabled={isGenerating || !ready}
-            inputProps={{ min: 0, step: 1, "data-testid": "noise-seed" }}
+            disabled={!configured || isGenerating}
+            inputProps={{
+              min: 0,
+              max: MAX_GENERATOR_SEED,
+              step: 1,
+              "data-testid": "noise-seed",
+            }}
             size="small"
             fullWidth
-            sx={{ mb: 3 }}
+            sx={{ mb: 2 }}
+            helperText={`Deterministic 32-bit seed 0–${MAX_GENERATOR_SEED}; blank lets the server choose.`}
           />
 
-          {/* Action Buttons */}
+          <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 2 }}>
+            Remote model: FLUX.1-schnell · 1024×1024 · 4 steps · guidance scale fixed at 0
+          </Typography>
+
           <Button
             variant="contained"
             size="large"
             startIcon={<AutoFixHighIcon />}
             onClick={handleGenerate}
-            disabled={isGenerating || !ready}
+            disabled={!configured || isGenerating}
             fullWidth
             sx={{ mb: 2 }}
             data-testid="generate-button"
           >
-            {isGenerating ? "Generating..." : "Generate"}
+            {isGenerating ? "Generating…" : "Generate"}
           </Button>
 
           <Grid container spacing={2}>
@@ -262,34 +223,47 @@ export default function GeneratePage() {
               <Button
                 variant="outlined"
                 startIcon={<RefreshIcon />}
-                onClick={handleResetNoise}
-                disabled={isGenerating || !ready}
+                onClick={handleRandomizeSeed}
+                disabled={!configured || isGenerating}
                 fullWidth
               >
-                Reset Noise
+                Randomize Seed
               </Button>
             </Grid>
             <Grid size={{ xs: 6 }}>
               <Button
                 variant="outlined"
-                startIcon={<DownloadIcon />}
-                onClick={handleDownload}
-                disabled={!generatedImage}
+                startIcon={<ReplayIcon />}
+                onClick={handleReuseSeed}
+                disabled={!configured || isGenerating || lastSeed === null}
                 fullWidth
+                data-testid="reuse-seed"
               >
-                Download
+                Reuse Seed
               </Button>
             </Grid>
           </Grid>
 
-          {error && (
-            <Alert severity="error" sx={{ mt: 2 }}>
-              {error}
+          <Button
+            variant="outlined"
+            startIcon={<DownloadIcon />}
+            onClick={handleDownload}
+            disabled={!generatedImage}
+            fullWidth
+            sx={{ mt: 2 }}
+            data-testid="download-button"
+          >
+            Download
+          </Button>
+
+          {errorMessage && (
+            <Alert severity="error" sx={{ mt: 2 }} role="alert">
+              {errorMessage}
             </Alert>
           )}
         </Paper>
 
-        {/* Generation Canvas */}
+        {/* Generated Image */}
         <Paper
           elevation={3}
           sx={{
@@ -298,7 +272,7 @@ export default function GeneratePage() {
             flexDirection: "column",
             alignItems: "center",
             minWidth: 400,
-            minHeight: 450
+            minHeight: 450,
           }}
         >
           <Typography variant="h6" gutterBottom>
@@ -316,7 +290,7 @@ export default function GeneratePage() {
               justifyContent: "center",
               backgroundColor: "grey.100",
               border: generatedImage ? "none" : "2px dashed",
-              borderColor: "grey.400"
+              borderColor: "grey.400",
             }}
           >
             {generatedImage ? (
@@ -329,74 +303,32 @@ export default function GeneratePage() {
               />
             ) : (
               <Typography variant="body2" color="text.secondary" align="center">
-                {isGenerating ? "Generating..." : "Click Generate to create an image"}
+                {isGenerating ? "Waiting for the remote generator…" : "Click Generate to create an image"}
               </Typography>
             )}
           </Card>
 
-          {generatedImage && (
-            <Typography variant="caption" color="text.secondary" sx={{ mb: 2 }}>
-              Breed: {breedName}
-            </Typography>
-          )}
-
-          {/* Progress Dashboard */}
-          <Box aria-live="polite" sx={{ width: "100%" }}>
-            {isGenerating && progress && (
-              <Box sx={{ width: "100%", mt: 2 }} data-testid="generation-progress">
-                <LinearProgress
-                  variant="determinate"
-                  value={(progress.step / progress.totalSteps) * 100}
-                />
-                <Grid container spacing={2} sx={{ mt: 2 }}>
-                  <Grid size={{ xs: 4 }}>
-                    <Box sx={{ textAlign: "center" }}>
-                      <Typography variant="h6" color="primary">
-                        {progress.step}/{progress.totalSteps}
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        Steps
-                      </Typography>
-                    </Box>
-                  </Grid>
-                  <Grid size={{ xs: 4 }}>
-                    <Box sx={{ textAlign: "center" }}>
-                      <Typography variant="h6" color="primary">
-                        {progress.stepTime.toFixed(0)}ms
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        Step Time
-                      </Typography>
-                    </Box>
-                  </Grid>
-                  <Grid size={{ xs: 4 }}>
-                    <Box sx={{ textAlign: "center" }}>
-                      <Typography variant="h6" color="primary">
-                        {(progress.totalTime / 1000).toFixed(1)}s
-                      </Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        Total
-                      </Typography>
-                    </Box>
-                  </Grid>
-                </Grid>
-              </Box>
-            )}
-          </Box>
-
-          {!isGenerating && !generatedImage && (
-            <Box sx={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              height: "100%",
-              color: "text.secondary",
-              mt: 2
-            }}>
-              <Typography>
-                Adjust settings and click Generate
+          {isGenerating && (
+            <Box aria-live="polite" sx={{ width: "100%" }} data-testid="generation-progress">
+              <LinearProgress />
+              <Typography variant="caption" color="text.secondary" sx={{ display: "block", mt: 1 }}>
+                {coldStart
+                  ? "Cold start: the remote GPU may still be waking up, so this first generation can take longer."
+                  : "Generating on the remote GPU…"}
               </Typography>
             </Box>
+          )}
+
+          {generatedImage && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ mb: 1, textAlign: "center" }}
+              data-testid="resolved-seed"
+            >
+              Breed: {breedName} · Seed: {lastSeed ?? "unknown"} · Server time:{" "}
+              {generationSeconds?.toFixed(2)}s
+            </Typography>
           )}
         </Paper>
       </div>

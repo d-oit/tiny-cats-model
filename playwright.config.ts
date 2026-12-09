@@ -1,5 +1,7 @@
 import { defineConfig, devices } from '@playwright/test';
 const serverPort = process.env.PLAYWRIGHT_PORT || "5174";
+const mockApiPort = process.env.PLAYWRIGHT_MOCK_API_PORT || "8787";
+const mockApiUrl = `http://127.0.0.1:${mockApiPort}`;
 
 /**
  * Playwright Configuration for TinyCats E2E Tests
@@ -100,27 +102,42 @@ export default defineConfig({
   // Global setup file - runs once before all tests
   globalSetup: require.resolve('./tests/e2e/global-setup'),
 
-  // Web server configuration
-  webServer: {
-    // CI serves the production build; local runs use the dev server.
-    command: process.env.PLAYWRIGHT_PREVIEW
-      ? `cd frontend && npm run preview -- --host 127.0.0.1 --port ${serverPort}`
-      : `cd frontend && npm run dev -- --host 127.0.0.1 --port ${serverPort}`,
-
-    // Verify the deployment sub-path used by GitHub Pages.
-    url: `http://127.0.0.1:${serverPort}/tiny-cats-model/`,
-
-    // Reuse existing server when not in CI
-    reuseExistingServer: !process.env.CI,
-
-    // Timeout for server startup
-    timeout: 120000,
-
-    // Environment variables for the server
-    env: {
-      NODE_ENV: 'test',
+  // Web server configuration: the mock generator API plus the frontend.
+  // The dev server receives the shared test API URL via VITE_GENERATOR_API_URL.
+  // (npm run preview serves an already-built bundle, so only the dev server
+  // gets the env override here.)
+  webServer: [
+    {
+      command: `node tests/e2e/mock-generator-api.mjs --port ${mockApiPort}`,
+      url: `${mockApiUrl}/health`,
+      reuseExistingServer: !process.env.CI,
+      timeout: 120000,
+      env: {
+        NODE_ENV: 'test',
+      },
     },
-  },
+    {
+      // CI serves the production build; local runs use the dev server.
+      command: process.env.PLAYWRIGHT_PREVIEW
+        ? `cd frontend && npm run preview -- --host 127.0.0.1 --port ${serverPort}`
+        : `cd frontend && npm run dev -- --host 127.0.0.1 --port ${serverPort}`,
+
+      // Verify the deployment sub-path used by GitHub Pages.
+      url: `http://127.0.0.1:${serverPort}/tiny-cats-model/`,
+
+      // Reuse existing server when not in CI
+      reuseExistingServer: !process.env.CI,
+
+      // Timeout for server startup
+      timeout: 120000,
+
+      // Environment variables for the server
+      env: {
+        NODE_ENV: 'test',
+        VITE_GENERATOR_API_URL: mockApiUrl,
+      },
+    },
+  ],
 
   // Global setup file (optional)
   // globalSetup: require.resolve('./tests/global-setup'),
