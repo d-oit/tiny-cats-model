@@ -156,3 +156,7 @@ train_fail_log.txt
 .cron-lock
 .do-harness/
 .agents/events/
+
+# Local run artifacts (eval samples/reports, last provider used by the pool)
+eval_out/
+.provider-used

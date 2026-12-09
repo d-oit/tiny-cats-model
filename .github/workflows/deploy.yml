@@ -39,6 +39,10 @@ jobs:
       - name: Build
         working-directory: ./frontend
         run: npm run build
+        env:
+          # Public, non-secret endpoint base; the bearer token is entered by
+          # users at runtime and is never part of the build.
+          VITE_GENERATOR_API_URL: ${{ vars.GENERATOR_API_URL }}
 
       - name: Setup Pages
         uses: actions/configure-pages@v6

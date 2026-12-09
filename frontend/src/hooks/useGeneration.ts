@@ -1,172 +1,99 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import * as Comlink from "comlink";
 
-import type { ModelAssetOverride } from "../modelAssets";
-import type {
-  GenerationEngineApi,
-  GenerationOptions,
-  GenerationProgress,
-  GenerationResult,
-  GeneratorLoadInfo,
-} from "../engine/generation.worker";
-import type { LoadStatus } from "./useInference";
+import {
+  generateRemoteImage,
+  GeneratorApiError,
+  type RemoteGenerationOptions,
+  type RemoteGenerationResult,
+} from "../api/generatorApi";
 
-const LOAD_TIMEOUT_MS = 180_000;
+/**
+ * Remote generator hook.
+ *
+ * No local model or worker is loaded: generation happens on the remote Modal GPU
+ * behind `VITE_GENERATOR_API_URL`. The page owns the access token (React state
+ * only) and passes it per request; it is never read from or written to browser
+ * storage.
+ */
 
-interface GenerationState {
-  status: LoadStatus;
-  error: string | null;
-  provider: GeneratorLoadInfo["provider"] | null;
-  source: GeneratorLoadInfo["source"] | null;
-  sha256: string | null;
-}
+export type GenerationStatus =
+  | { kind: "idle" }
+  | { kind: "generating"; coldStart: boolean }
+  | { kind: "success"; result: RemoteGenerationResult; coldStart: boolean }
+  | { kind: "error"; error: GeneratorApiError; coldStart: boolean };
 
-function testAssetOverride(): ModelAssetOverride | undefined {
-  const overrides = (
-    globalThis as typeof globalThis & {
-      __TINY_CATS_TEST_ASSETS__?: Partial<Record<string, ModelAssetOverride>>;
-    }
-  ).__TINY_CATS_TEST_ASSETS__;
-  return overrides?.generator;
-}
-
-function describeError(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
-  return "Unknown generation error";
-}
+export const GENERATOR_API_UNCONFIGURED_MESSAGE =
+  "Generator API is not configured. Set the VITE_GENERATOR_API_URL build variable to enable remote generation.";
 
 export function useGeneration() {
-  const [state, setState] = useState<GenerationState>({
-    status: "loading",
-    error: null,
-    provider: null,
-    source: null,
-    sha256: null,
-  });
-  const [attempt, setAttempt] = useState(0);
-  const engineRef = useRef<Comlink.Remote<GenerationEngineApi> | null>(null);
+  const apiUrl =
+    (import.meta.env.VITE_GENERATOR_API_URL as string | undefined)?.trim() || undefined;
+
+  const [status, setStatus] = useState<GenerationStatus>(() =>
+    apiUrl
+      ? { kind: "idle" }
+      : {
+          kind: "error",
+          error: new GeneratorApiError(
+            "unavailable",
+            GENERATOR_API_UNCONFIGURED_MESSAGE
+          ),
+          coldStart: true,
+        }
+  );
+
+  // The first request may hit a cold remote GPU and take noticeably longer.
+  const coldStartRef = useRef(true);
+  const aliveRef = useRef(true);
 
   useEffect(() => {
-    let active = true;
-    let settled = false;
-    let disposing = false;
-    setState({
-      status: "loading",
-      error: null,
-      provider: null,
-      source: null,
-      sha256: null,
-    });
-
-    const worker = new Worker(
-      new URL("../engine/generation.worker.ts", import.meta.url),
-      { type: "module" }
-    );
-    const engine = Comlink.wrap<GenerationEngineApi>(worker);
-    engineRef.current = engine;
-
-    const disposeWorker = () => {
-      if (disposing) return;
-      disposing = true;
-      const hardStop = window.setTimeout(() => worker.terminate(), 1000);
-      void engine
-        .dispose()
-        .catch(() => undefined)
-        .finally(() => {
-          window.clearTimeout(hardStop);
-          worker.terminate();
-        });
-    };
-
-    const fail = (error: unknown) => {
-      if (!active || settled) return;
-      settled = true;
-      if (engineRef.current === engine) engineRef.current = null;
-      setState({
-        status: "error",
-        error: describeError(error),
-        provider: null,
-        source: null,
-        sha256: null,
-      });
-      disposeWorker();
-    };
-
-    const onWorkerError = (event: ErrorEvent) => {
-      event.preventDefault();
-      fail(new Error(event.message || "Generator worker crashed"));
-    };
-    const onMessageError = () => {
-      fail(new Error("Generator worker could not deserialize a message"));
-    };
-    worker.addEventListener("error", onWorkerError);
-    worker.addEventListener("messageerror", onMessageError);
-
-    const timeout = window.setTimeout(() => {
-      fail(
-        new Error(
-          `Loading the generator timed out after ${LOAD_TIMEOUT_MS / 1000}s. ` +
-            "Check your connection and retry."
-        )
-      );
-    }, LOAD_TIMEOUT_MS);
-
-    engine
-      .loadModel(testAssetOverride())
-      .then((info) => {
-        if (!active || settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        setState({
-          status: "ready",
-          error: null,
-          provider: info.provider,
-          source: info.source,
-          sha256: info.sha256,
-        });
-      })
-      .catch((error: unknown) => {
-        if (!active || settled) return;
-        window.clearTimeout(timeout);
-        fail(error);
-      });
-
+    aliveRef.current = true;
     return () => {
-      active = false;
-      window.clearTimeout(timeout);
-      worker.removeEventListener("error", onWorkerError);
-      worker.removeEventListener("messageerror", onMessageError);
-      engineRef.current = null;
-      disposeWorker();
+      aliveRef.current = false;
     };
-  }, [attempt]);
-
-  const retry = useCallback(() => setAttempt((value) => value + 1), []);
+  }, []);
 
   const generate = useCallback(
     async (
-      options: GenerationOptions,
-      onProgress?: (progress: GenerationProgress) => void
-    ): Promise<GenerationResult> => {
-      if (!engineRef.current) throw new Error("Generator is not ready yet");
-      const callback = onProgress
-        ? Comlink.proxy((progress: GenerationProgress) => onProgress(progress))
-        : undefined;
-      try {
-        return await engineRef.current.generate(options, callback);
-      } finally {
-        try {
-          (callback as unknown as Record<symbol, () => void> | undefined)?.[
-            Comlink.releaseProxy
-          ]?.();
-        } catch {
-          // Callback cleanup is best effort.
+      options: RemoteGenerationOptions,
+      token: string
+    ): Promise<RemoteGenerationResult> => {
+      if (!apiUrl) {
+        const error = new GeneratorApiError(
+          "unavailable",
+          GENERATOR_API_UNCONFIGURED_MESSAGE
+        );
+        if (aliveRef.current) {
+          setStatus({ kind: "error", error, coldStart: true });
         }
+        throw error;
+      }
+
+      const coldStart = coldStartRef.current;
+      if (aliveRef.current) {
+        setStatus({ kind: "generating", coldStart });
+      }
+
+      try {
+        const result = await generateRemoteImage(apiUrl, options, token);
+        coldStartRef.current = false;
+        if (aliveRef.current) {
+          setStatus({ kind: "success", result, coldStart: false });
+        }
+        return result;
+      } catch (error) {
+        const wrapped =
+          error instanceof GeneratorApiError
+            ? error
+            : new GeneratorApiError("unknown", "Generation failed unexpectedly.");
+        if (aliveRef.current) {
+          setStatus({ kind: "error", error: wrapped, coldStart });
+        }
+        throw wrapped;
       }
     },
-    []
+    [apiUrl]
   );
 
-  return { ...state, ready: state.status === "ready", retry, generate };
+  return { apiUrl, status, generate };
 }

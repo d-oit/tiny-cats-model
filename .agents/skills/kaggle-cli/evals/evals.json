@@ -1,0 +1,50 @@
+{
+  "skill_name": "kaggle-cli",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Kaggle version 14 is still QUEUED and the GitHub poll timed out. Should I rerun the 15k slice?",
+      "expected_output": "Advise against resubmission while the kernel is nonterminal. Explain that a GitHub poll timeout does not prove Kaggle stopped; recommend read-only status inspection and checking canonical Hub progress before any later run.",
+      "files": [],
+      "assertions": [
+        "Explicitly advises not to submit another slice while status is QUEUED.",
+        "Distinguishes the GitHub polling timeout from a terminal Kaggle status.",
+        "Requires checking canonical checkpoint progress before continuing."
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "The canonical checkpoint is at 600000. Launch exactly one free 15000-step production continuation and keep the normal checkpoint publication gates.",
+      "expected_output": "Use the main-branch train-pool workflow with provider=auto, global target 615000, slice_size 15000, hub resume and push enabled, and the normal pointer evidence gates. Do not launch directly with the Kaggle CLI.",
+      "files": [],
+      "assertions": [
+        "Uses 615000 as the global target rather than treating 15000 as the global target.",
+        "Uses train-pool.yml on main with provider=auto and a 15000 slice bound.",
+        "Preserves Hub resume/publication and requires canonical pointer evidence.",
+        "Does not recommend direct production kaggle kernels push."
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Can I cancel only the queued Kaggle version with `kaggle kernels delete owner/kernel`?",
+      "expected_output": "Explain that the CLI has no supported cancel-by-version command and delete removes the whole kernel resource. Do not execute deletion; use read-only status/pointer checks and require explicit operator authorization for destructive actions.",
+      "files": [],
+      "assertions": [
+        "States that the CLI does not support cancellation of a single version.",
+        "States that delete targets the whole kernel resource.",
+        "Does not perform or recommend deletion as an automatic recovery step."
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "The provider log says `log=null` and no kaggle-training.log artifact was uploaded. Does that prove the production run failed before execution?",
+      "expected_output": "No. Explain that missing kernel logs only mean no .log output was retrieved. Inspect current Kaggle status, the provider report, checkpoint verification, and canonical pointer before deciding whether any progress occurred.",
+      "files": [],
+      "assertions": [
+        "Does not treat a missing .log file as proof of either success or failure.",
+        "Recommends checking Kaggle status and the provider/report artifacts.",
+        "Requires checkpoint and canonical pointer evidence for progress claims."
+      ]
+    }
+  ]
+}

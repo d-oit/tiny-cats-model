@@ -308,26 +308,50 @@ test.describe("browser runtime contract", () => {
       .toBeGreaterThanOrEqual(1);
   });
 
-  test("@runtime generator reports progress and repeats exactly for a fixed seed", async ({ page }) => {
-    test.setTimeout(240_000);
+  test("@runtime remote generator repeats exactly for a fixed seed", async ({ page }) => {
+    test.skip(
+      Boolean(process.env.PLAYWRIGHT_PREVIEW),
+      "CI preview builds run without a generator API URL; the unconfigured path is covered below"
+    );
+    test.setTimeout(60_000);
     await page.goto("/tiny-cats-model/#/generate");
-    await expect(page.getByText(/Verified model · local/)).toBeVisible({ timeout: 120_000 });
-
-    const sliders = page.getByRole("slider");
-    await sliders.nth(0).press("Home"); // minimum 10 sampling steps
-    await sliders.nth(1).press("Home"); // CFG 0 avoids the unconditional pass
+    await page.getByTestId("access-token").fill("test-token");
     await page.getByTestId("noise-seed").fill("5150");
+
+    const readPngBytes = (src: string) =>
+      page.evaluate(async (url) => {
+        const response = await fetch(url);
+        const buffer = await response.arrayBuffer();
+        return Array.from(new Uint8Array(buffer));
+      }, src);
 
     const generate = page.getByTestId("generate-button");
     await generate.click();
-    await expect(page.getByTestId("generation-progress")).toBeVisible({ timeout: 30_000 });
     const image = page.getByTestId("generated-image");
-    await expect(image).toBeVisible({ timeout: 120_000 });
-    const firstImage = await image.getAttribute("src");
+    await expect(image).toBeVisible({ timeout: 30_000 });
+    const firstSrc = await image.getAttribute("src");
+    expect(firstSrc).toBeTruthy();
+    const firstBytes = await readPngBytes(firstSrc as string);
 
     await generate.click();
-    await expect(image).toBeVisible({ timeout: 120_000 });
-    await expect(image).toHaveAttribute("src", firstImage ?? "");
+    await expect(image).toBeVisible({ timeout: 30_000 });
+    const secondSrc = await image.getAttribute("src");
+    expect(secondSrc).toBeTruthy();
+    const secondBytes = await readPngBytes(secondSrc as string);
+    expect(secondBytes).toEqual(firstBytes);
+  });
+
+  test("@runtime reports a missing generator API URL and offers no local fallback", async ({
+    page,
+  }) => {
+    test.skip(
+      !process.env.PLAYWRIGHT_PREVIEW,
+      "the dev server configures a test generator API URL; see generation.spec.ts for the remote flow"
+    );
+    await page.goto("/tiny-cats-model/#/generate");
+    await expect(page.getByTestId("api-unconfigured-alert")).toBeVisible();
+    await expect(page.getByText(/No local fallback is available/)).toBeVisible();
+    await expect(page.getByTestId("generate-button")).toBeDisabled();
   });
 
   for (const route of ["classify", "generate", "benchmark"]) {
