@@ -101,6 +101,27 @@ test.describe('Generation Page (remote API)', () => {
     await expect(page.getByTestId('generated-image')).toHaveCount(0);
   });
 
+  test('rejects a response without a seed header', async ({ page }) => {
+    await page.route('**/generate', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAFElEQVR42mP8z8BQz0AEYBxVSF+FAP2CB/90nZ0/AAAAAElFTkSuQmCC',
+          'base64'
+        ),
+      });
+    });
+
+    await page.getByTestId('access-token').fill(VALID_TOKEN);
+    await page.getByTestId('generate-button').click();
+
+    await expect(page.getByText(/did not return a valid seed header/)).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(page.getByTestId('generated-image')).toHaveCount(0);
+  });
+
   test('rejects an out-of-range seed locally without calling the API', async ({ page }) => {
     let apiCalled = false;
     await page.route('**/generate', async (route) => {

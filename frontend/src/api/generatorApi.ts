@@ -46,6 +46,7 @@ export class GeneratorApiError extends Error {
 export const MAX_GENERATOR_SEED = 4294967295;
 
 function parseSeedHeader(raw: string | null): number {
+  if (raw === null || raw.trim() === "") return NaN;
   const value = Number(raw);
   if (!Number.isInteger(value) || value < 0 || value > MAX_GENERATOR_SEED) {
     return NaN;

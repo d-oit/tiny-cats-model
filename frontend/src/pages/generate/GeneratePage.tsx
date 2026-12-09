@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { MAX_GENERATOR_SEED } from "../../api/generatorApi";
 import { CAT_BREEDS } from "../../constants";
@@ -42,6 +42,11 @@ export default function GeneratePage() {
   const [generatedImage, setGeneratedImage] = useState<string | null>(null);
   const [lastSeed, setLastSeed] = useState<number | null>(null);
   const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!generatedImage) return;
+    return () => URL.revokeObjectURL(generatedImage);
+  }, [generatedImage]);
 
   const parsedSeed = (): number | null => {
     if (seedInput.trim() === "") return null;
