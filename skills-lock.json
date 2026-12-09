@@ -1,20 +1,55 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "agent-browser": {
       "source": "vercel-labs/agent-browser",
       "sourceType": "github",
-      "computedHash": "39eaa7216d358c36e55b37c90a1dda916a891e6b294faa28d17e3511510b82d6"
+      "computedHash": "be04ca2ab88d375124573922915272c9f3021e7c34b7447ac5f7d6d9c4359fae"
     },
     "dogfood": {
       "source": "vercel-labs/agent-browser",
       "sourceType": "github",
-      "computedHash": "17a3fc2c1a49df9debce572c7b47521caa96f793597d944c4e648b3aa90738cf"
+      "computedHash": "3d2f6763443a9e85b44baf0c1919049b4c6b6551546be3864b8bdbab4bc3f6f1"
+    },
+    "hackathon-judging": {
+      "source": "Kaggle/kaggle-skills",
+      "sourceType": "github",
+      "skillPath": "hackathon-judging/SKILL.md",
+      "computedHash": "4763a87cad8aa487db48c52ff60e520e1bc236af8fab50d4879240d29867e5f5",
+      "installMode": "copy"
+    },
+    "kaggle-cli": {
+      "source": "Kaggle/kaggle-cli",
+      "sourceType": "github",
+      "skillPath": "skills/SKILL.md",
+      "computedHash": "d0d8a6c2c5e65678b920c0202dac004b3bc5d310159d2074168e867ca411e29f",
+      "installMode": "copy"
+    },
+    "kaggle-standardized-agent-exam": {
+      "source": "Kaggle/kaggle-skills",
+      "sourceType": "github",
+      "skillPath": "kaggle-standardized-agent-exam/SKILL.md",
+      "computedHash": "8ed72a77b44daccf996431cb0cce182ac74816286e938733ac154a3a15085231",
+      "installMode": "copy"
     },
     "skill-creator": {
       "source": "vercel-labs/agent-browser",
       "sourceType": "github",
-      "computedHash": "0e1196449595117435416d50c130e706cd86010fed959eb3a6d41cf989328506"
+      "computedHash": ""
+    },
+    "template-skill": {
+      "source": "Kaggle/kaggle-skills",
+      "sourceType": "github",
+      "skillPath": "template-skill/SKILL.md",
+      "computedHash": "2f662adad52f181535475fc93d9af7b4e7578e4b213bb9422f235c4b7e8066b5",
+      "installMode": "copy"
+    },
+    "write-kaggle-benchmarks": {
+      "source": "Kaggle/kaggle-skills",
+      "sourceType": "github",
+      "skillPath": "write-kaggle-benchmarks/SKILL.md",
+      "computedHash": "1f1bc487a21a01497e46aa2c514aafa5a7d65e60e9e27322c8a2163b182892f5",
+      "installMode": "copy"
     }
   }
 }

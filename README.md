@@ -7,8 +7,9 @@
 [![Type Check: mypy](https://img.shields.io/badge/type%20check-mypy-blue)](https://github.com/python/mypy)
 [![HuggingFace Model](https://img.shields.io/badge/🤗-Model-yellow)](https://huggingface.co/d4oit/tiny-cats-model)
 
-A cat image classifier and a conditional cat image generator built with PyTorch,
-ResNet-18 and TinyDiT.
+A cat image classifier and a conditional cat image generator. The classifier
+uses ResNet-18; the production web generator is a GPU-served FLUX.1-schnell
+breed LoRA. TinyDiT remains in the research and legacy benchmark pipeline.
 
 ## Classifier (binary cat detection)
 
@@ -18,24 +19,31 @@ index 1); the public output labels are `cat` and `not_cat`. The Oxford-IIIT Pet
 negative examples are dogs, so “not-cat” does not mean the model recognizes
 every possible non-cat image.
 
-## Generator (13-condition breed synthesis)
+## Production Generator (13 breed conditions)
 
-TinyDiT generates cat images conditioned on 12 cat breeds plus `Other` at
-generator condition index 12. A separate unconditional/null index 13 is used
-for classifier-free guidance.
+The browser sends a breed index and optional seed to a remote Modal API. The
+service uses a breed LoRA fine-tuned from
+[FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell),
+generating 1024×1024 PNGs in four fixed inference steps. It is not offline:
+generation requires network access, a configured API URL, and an access token
+entered by an authorized user. No API token is embedded in the static site.
 
-The shared model metadata contract is defined in `configs/model_contract.json`
-and mirrored in the frontend generated copy. See [the model card](docs/MODEL_CARD.md)
-for preprocessing, evaluation and limitations.
+FLUX.1-schnell and its training adapter are Apache-2.0; the base checkpoint is
+Hugging Face-gated and requires accepting its model terms. Fine-tuning uses
+Oxford-IIIT Pet cat images (CC BY-SA 4.0); review dataset terms before
+redistributing the trained LoRA. The old TinyDiT checkpoint/ONNX remains only
+for research and legacy benchmark comparisons, not the production generator.
+
+See [training and serving setup](agents-docs/training.md) for LoRA training,
+Modal deployment, API access, and cost controls.
 
 ## Features
 
-- **Classification**: binary cat / not-cat ResNet-18 classifier
-- **Generation**: TinyDiT diffusion model for conditional cat image generation
+- **Generation**: FLUX.1-schnell with a cat-breed LoRA, served by Modal
 - **Interactive Tutorials**: 3 Jupyter notebooks with Google Colab support
 - **Automated Deployment**: CI/CD pipeline with automated HuggingFace uploads
 - **Comprehensive Testing**: E2E tests covering user journeys
-- **ONNX Export**: Quantized models for web deployment
+- **ONNX Runtime**: local browser inference for the binary classifier; TinyDiT ONNX is a legacy benchmark artifact
 
 ### Evaluation
 
@@ -52,7 +60,7 @@ For the Gradio demo, install `pip install -e ".[demo]"` as well.
 - 📚 [Tutorial Notebooks](notebooks/README.md) - Interactive guides with Colab
 - 🤗 [HuggingFace Model](https://huggingface.co/d4oit/tiny-cats-model) - Download models
 - 🔐 [Model Release Runbook](docs/MODEL_RELEASE.md) - Immutable Hub pinning, SHA-256 verification and rollback
-- 📖 [Documentation](docs/) - Setup guides and ADRs
+- 📖 [Training and remote generation](agents-docs/training.md) - FLUX LoRA, Modal API, access and costs
 - 🧪 [E2E Tests](tests/e2e/) - Playwright test suite
 
 ## Requirements
