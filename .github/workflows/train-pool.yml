@@ -298,8 +298,12 @@ jobs:
 
       - name: Assert canonical pointer advancement
         id: pointer_after
+        # A slice that trained but missed its target exits partial (verify
+        # rc=3); its checkpoint is still resumable and the pointer must have
+        # advanced. Only a failed launch or an invalid checkpoint is exempt.
         if: |
-          steps.train.outcome == 'success' &&
+          (steps.train.outcome == 'success' || steps.verify.outputs.verify_exit_code == '3') &&
+          steps.pointer_before.outcome == 'success' &&
           (github.event_name == 'schedule' || inputs.push_to_hub == true)
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
