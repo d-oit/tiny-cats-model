@@ -932,7 +932,8 @@ class TestLogFetchRetry:
 
         assert result == tmp_path / "l.log"
         assert api.calls == 3
-        assert sleeps == [5.0, 5.0]
+        # Exponential backoff: 5 s, then 10 s.
+        assert sleeps == [5.0, 10.0]
         assert "step 665000" in (tmp_path / "l.log").read_text()
 
     def test_persistent_throttle_exhausts_attempts(self, tmp_path: Path) -> None:
@@ -946,12 +947,14 @@ class TestLogFetchRetry:
             log_file=tmp_path / "l.log",
             attempts=3,
             retry_delay_seconds=1.0,
+            max_retry_delay_seconds=1.5,
             sleep=sleeps.append,
         )
 
         assert result is None
         assert api.calls == 3
-        assert sleeps == [1.0, 1.0]
+        # Backoff is capped at max_retry_delay_seconds.
+        assert sleeps == [1.0, 1.5]
 
     def test_non_retryable_error_is_not_retried(self, tmp_path: Path) -> None:
         calls: list[int] = []

@@ -666,8 +666,13 @@ def wait_for_kernel(
 
 
 LOG_FETCH_RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
-LOG_FETCH_ATTEMPTS = 5
-LOG_FETCH_RETRY_DELAY_SECONDS = 30
+# A kernel's log is only complete once the session ends, and Kaggle throttles
+# the output endpoint with 429 while one is running. The 2026-12 failures lost
+# their diagnostic after 5 x 30 s of retries; a 15-minute exponential backoff
+# rides out the throttle without holding the job much longer.
+LOG_FETCH_ATTEMPTS = 7
+LOG_FETCH_RETRY_DELAY_SECONDS = 20.0
+LOG_FETCH_MAX_RETRY_DELAY_SECONDS = 300.0
 
 
 def fetch_kernel_logs(
@@ -679,6 +684,7 @@ def fetch_kernel_logs(
     tail_lines: int = 40,
     attempts: int = LOG_FETCH_ATTEMPTS,
     retry_delay_seconds: float = LOG_FETCH_RETRY_DELAY_SECONDS,
+    max_retry_delay_seconds: float = LOG_FETCH_MAX_RETRY_DELAY_SECONDS,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Path | None:
     """Download ``*.log`` outputs and mirror them into ``log_file``.
@@ -689,8 +695,9 @@ def fetch_kernel_logs(
 
     ``ListKernelSessionOutput`` answers 429 for a burst of slices (every
     stalled run of 2026-11 lost its only diagnostic to a single one-shot
-    call), so transient statuses are retried with a delay; other errors
-    (auth, missing kernel) fail after the first attempt.
+    call), so transient statuses are retried with exponential backoff up to
+    ``max_retry_delay_seconds``; other errors (auth, missing kernel) fail
+    after the first attempt.
     """
     download_dir = Path(download_dir)
     download_dir.mkdir(parents=True, exist_ok=True)
@@ -713,15 +720,19 @@ def fetch_kernel_logs(
             ):
                 logger.warning("could not fetch kernel logs: %s", exc)
                 return None
+            delay = min(
+                retry_delay_seconds * (2 ** (attempt - 1)),
+                max_retry_delay_seconds,
+            )
             logger.warning(
                 "kernel log fetch throttled (HTTP %s, attempt %s/%s); "
                 "retrying in %.0fs",
                 _http_status(exc),
                 attempt,
                 attempts,
-                retry_delay_seconds,
+                delay,
             )
-            sleep(retry_delay_seconds)
+            sleep(delay)
 
     candidates = sorted(
         download_dir.rglob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True
