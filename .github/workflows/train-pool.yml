@@ -316,6 +316,37 @@ jobs:
             --expect-advanced \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Continue the campaign after a partial slice
+        id: continue
+        # A partial slice (verify rc=3) advanced the pointer but stopped short
+        # of its target. Scheduled campaigns chain the next slice right away
+        # instead of waiting up to 6 h for the next cron tick. Only on
+        # schedule: a manual dispatch must stay one bounded slice.
+        if: |
+          github.event_name == 'schedule' &&
+          steps.verify.outputs.verify_exit_code == '3' &&
+          steps.pointer_after.outcome == 'success' &&
+          needs.plan-slices.outputs.slice_count == '1' &&
+          needs.plan-slices.outputs.campaign_complete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONTEXT: ${{ toJSON(matrix) }}
+        run: |
+          set -euo pipefail
+          # workflow_dispatch is exempt from the GITHUB_TOKEN event filter,
+          # so this dispatch does start a new run.
+          gh workflow run train-pool.yml \
+            --repo "${{ github.repository }}" \
+            --ref "${{ github.ref_name }}" \
+            -f provider="${{ inputs.provider || 'auto' }}" \
+            -f steps="${{ needs.plan-slices.outputs.target_steps }}" \
+            -f slice_size="${{ inputs.slice_size || '15000' }}" \
+            -f batch_size="${{ inputs.batch_size || '32' }}" \
+            -f lr="${{ inputs.lr || '5e-5' }}" \
+            -f gpu_model="${{ inputs.gpu_model || 'T4' }}" \
+            -f hub_push_interval="${{ inputs.hub_push_interval || '5000' }}"
+          echo "::notice::slice ${{ matrix.target }} was partial; queued the next slice for target ${{ needs.plan-slices.outputs.target_steps }} (context $CONTEXT)"
+
       - name: Persist pointer progression evidence
         if: |
           always() &&
