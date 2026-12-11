@@ -885,6 +885,36 @@ class TestCli:
         )
         assert code == EXIT_TIMEOUT
 
+    def test_logs_are_not_fetched_while_the_kernel_is_still_running(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A poll deadline that hits while the kernel runs must not spend the
+        # log-fetch retry budget on throttled 429s (2026-12-10).
+        monkeypatch.setenv("KAGGLE_API_TOKEN", "test-token")
+        api = FakeApi(statuses=["RUNNING"] * 5)
+        monkeypatch.setattr(kaggle_provider, "_load_api", lambda: api)
+        code = main(
+            [
+                "--target",
+                "15000",
+                "--kernel-id",
+                "d-oit/slice",
+                "--workspace",
+                str(tmp_path / "kernel"),
+                "--poll-timeout-seconds",
+                "0",
+                "--poll-interval-seconds",
+                "0",
+                "--download-dir",
+                str(tmp_path / "out"),
+                "--log-file",
+                str(tmp_path / "kaggle-training.log"),
+                "--no-hub-push",
+            ]
+        )
+        assert code == EXIT_TIMEOUT
+        assert api.output_calls == []
+
 
 class ThrottleApi:
     """kernels_output answers 429 a fixed number of times, then serves."""
