@@ -25,7 +25,7 @@ Design constraints this encodes
 Exit codes
 ----------
 ``0`` kernel COMPLETE · ``2`` kernel ERROR · ``3`` kernel cancelled ·
-``4`` poll deadline exceeded (logs fetched) · ``5`` config/auth/push failure.
+``4`` poll deadline exceeded (kernel still running; no log fetched) · ``5`` config/auth/push failure.
 """
 
 from __future__ import annotations
