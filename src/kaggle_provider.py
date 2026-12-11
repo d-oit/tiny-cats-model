@@ -25,7 +25,7 @@ Design constraints this encodes
 Exit codes
 ----------
 ``0`` kernel COMPLETE · ``2`` kernel ERROR · ``3`` kernel cancelled ·
-``4`` poll deadline exceeded (logs fetched) · ``5`` config/auth/push failure.
+``4`` poll deadline exceeded (kernel still running; no log fetched) · ``5`` config/auth/push failure.
 """
 
 from __future__ import annotations
@@ -973,12 +973,17 @@ def main(argv: list[str] | None = None) -> int:
             "kernel %s after %.0f min", status, elapsed / 60
         ),
     )
-    log_path = fetch_kernel_logs(
-        api,
-        kernel_id,
-        download_dir=args.download_dir,
-        log_file=args.log_file,
-    )
+    # Logs are complete only once the session ends, and a TIMEOUT means it is
+    # still running; fetching then spends the retry budget on throttled 429s
+    # (2026-12-10: 7 attempts lost to a 87-minute session).
+    log_path = None
+    if outcome.status in TERMINAL_OK | TERMINAL_ERROR | TERMINAL_CANCELLED:
+        log_path = fetch_kernel_logs(
+            api,
+            kernel_id,
+            download_dir=args.download_dir,
+            log_file=args.log_file,
+        )
     summary = {
         "kernel": kernel_id,
         "version": info.get("version"),
