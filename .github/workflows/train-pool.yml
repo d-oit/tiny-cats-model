@@ -73,7 +73,7 @@ on:
       hub_push_interval:
         description: "Mid-run HF Hub push cadence (steps; 0 disables). Keep <= save_interval so every save reaches the Hub before a killed session."
         required: false
-        default: "2500"
+        default: "1000"
         type: string
       allow_experiment_mismatch:
         description: "Explicit one-off migration: resume a checkpoint whose manifest differs (issue #163). Leave false."
@@ -283,8 +283,8 @@ jobs:
             --target ${{ matrix.target }} \
             --batch-size ${{ inputs.batch_size || '32' }} \
             --lr ${{ inputs.lr || '5e-5' }} \
-            --save-interval 2500 \
-            --hub-push-interval ${{ inputs.hub_push_interval || '2500' }} \
+            --save-interval 1000 \
+            --hub-push-interval ${{ inputs.hub_push_interval || '1000' }} \
             --experiment-id dit-breed-conditioned-v4 \
             --schedule-steps "$TARGET_STEPS" \
             "${HUBFLAGS[@]}" "${MIGRATEFLAGS[@]}" "${LRFLAGS[@]}")"
@@ -401,7 +401,7 @@ jobs:
             -f batch_size="${{ inputs.batch_size || '32' }}" \
             -f lr="${{ inputs.lr || '5e-5' }}" \
             -f gpu_model="${{ inputs.gpu_model || 'T4' }}" \
-            -f hub_push_interval="${{ inputs.hub_push_interval || '2500' }}"
+            -f hub_push_interval="${{ inputs.hub_push_interval || '1000' }}"
           echo "::notice::slice ${{ matrix.target }} was partial; queued the next slice for target ${{ needs.plan-slices.outputs.target_steps }} (context $CONTEXT)"
 
       - name: Persist pointer progression evidence
