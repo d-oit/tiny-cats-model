@@ -71,9 +71,9 @@ on:
         default: true
         type: boolean
       hub_push_interval:
-        description: "Mid-run HF Hub push cadence (steps; 0 disables). Capped so cancelled slices still sync checkpoints."
+        description: "Mid-run HF Hub push cadence (steps; 0 disables). Keep <= save_interval so every save reaches the Hub before a killed session."
         required: false
-        default: "5000"
+        default: "2500"
         type: string
       allow_experiment_mismatch:
         description: "Explicit one-off migration: resume a checkpoint whose manifest differs (issue #163). Leave false."
@@ -106,10 +106,10 @@ jobs:
       campaign_complete: ${{ steps.plan.outputs.campaign_complete }}
       slice_count: ${{ steps.plan.outputs.slice_count }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
           cache: pip
@@ -164,10 +164,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
 
@@ -204,10 +204,10 @@ jobs:
       fail-fast: true
       matrix: ${{ fromJson(needs.plan-slices.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
           cache: pip
@@ -284,7 +284,7 @@ jobs:
             --batch-size ${{ inputs.batch_size || '32' }} \
             --lr ${{ inputs.lr || '5e-5' }} \
             --save-interval 2500 \
-            --hub-push-interval ${{ inputs.hub_push_interval || '5000' }} \
+            --hub-push-interval ${{ inputs.hub_push_interval || '2500' }} \
             --experiment-id dit-breed-conditioned-v4 \
             --schedule-steps "$TARGET_STEPS" \
             "${HUBFLAGS[@]}" "${MIGRATEFLAGS[@]}" "${LRFLAGS[@]}")"
@@ -295,98 +295,6 @@ jobs:
           echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "Launch: $CMD"
           eval "$CMD" 2>&1 | tee provider-launch.log
-
-      - name: Assert canonical pointer advancement
-        id: pointer_after
-        # A slice that trained but missed its target exits partial (verify
-        # rc=3); its checkpoint is still resumable and the pointer must have
-        # advanced. Only a failed launch or an invalid checkpoint is exempt.
-        if: |
-          (steps.train.outcome == 'success' || steps.verify.outputs.verify_exit_code == '3') &&
-          steps.pointer_before.outcome == 'success' &&
-          (github.event_name == 'schedule' || inputs.push_to_hub == true)
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          python scripts/check_pool_pointer.py \
-            --record-file "pool_pointer_${{ matrix.target }}.json" \
-            --target ${{ matrix.target }} \
-            --hub-repo d4oit/tiny-cats-model \
-            --experiment-id dit-breed-conditioned-v4 \
-            --expect-advanced \
-            --github-output "$GITHUB_OUTPUT"
-
-      - name: Continue the campaign after a partial slice
-        id: continue
-        # A partial slice (verify rc=3) advanced the pointer but stopped short
-        # of its target. Scheduled campaigns chain the next slice right away
-        # instead of waiting up to 6 h for the next cron tick. Only on
-        # schedule: a manual dispatch must stay one bounded slice.
-        if: |
-          github.event_name == 'schedule' &&
-          steps.verify.outputs.verify_exit_code == '3' &&
-          steps.pointer_after.outcome == 'success' &&
-          needs.plan-slices.outputs.slice_count == '1' &&
-          needs.plan-slices.outputs.campaign_complete != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CONTEXT: ${{ toJSON(matrix) }}
-        run: |
-          set -euo pipefail
-          # workflow_dispatch is exempt from the GITHUB_TOKEN event filter,
-          # so this dispatch does start a new run.
-          gh workflow run train-pool.yml \
-            --repo "${{ github.repository }}" \
-            --ref "${{ github.ref_name }}" \
-            -f provider="${{ inputs.provider || 'auto' }}" \
-            -f steps="${{ needs.plan-slices.outputs.target_steps }}" \
-            -f slice_size="${{ inputs.slice_size || '15000' }}" \
-            -f batch_size="${{ inputs.batch_size || '32' }}" \
-            -f lr="${{ inputs.lr || '5e-5' }}" \
-            -f gpu_model="${{ inputs.gpu_model || 'T4' }}" \
-            -f hub_push_interval="${{ inputs.hub_push_interval || '5000' }}"
-          echo "::notice::slice ${{ matrix.target }} was partial; queued the next slice for target ${{ needs.plan-slices.outputs.target_steps }} (context $CONTEXT)"
-
-      - name: Persist pointer progression evidence
-        if: |
-          always() &&
-          steps.pointer_before.outcome == 'success' &&
-          (github.event_name == 'schedule' || inputs.push_to_hub == true)
-        env:
-          POINTER_FILE: pool_pointer_${{ matrix.target }}.json
-          POINTER_AFTER: ${{ steps.pointer_after.outputs.pointer_after }}
-          ASSERTION_OUTCOME: ${{ steps.pointer_after.outcome }}
-          TRAIN_OUTCOME: ${{ steps.train.outcome }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          python - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          path = Path(os.environ["POINTER_FILE"])
-          record = json.loads(path.read_text())
-          after = os.environ.get("POINTER_AFTER")
-          if not after and int(record["completed_steps"]) >= int(os.environ["TARGET"]):
-              after = str(record["completed_steps"])
-          record.update(
-              pointer_after=int(after) if after else None,
-              assertion_outcome=os.environ.get("ASSERTION_OUTCOME"),
-              train_outcome=os.environ.get("TRAIN_OUTCOME"),
-              target=int(os.environ["TARGET"]),
-          )
-          path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
-          PY
-
-      - name: Annotate slice failure
-        if: |
-          always() &&
-          (steps.train.outcome == 'failure' ||
-           steps.pointer_before.outcome == 'failure' ||
-           steps.pointer_after.outcome == 'failure')
-        run: |
-          ERR="$(grep -aiE 'exceeded its spend limit|error' provider-launch.log kaggle-training.log lightning-training.log 2>/dev/null \
-            | head -3 | tr '\n' ' ' || true)"
-          echo "::error title=Slice ${{ matrix.target }} failed::${ERR:-see provider launch log}"
 
       - name: Write provider report
         if: always()
@@ -444,8 +352,101 @@ jobs:
           if [ "$rc" = "3" ]; then
             echo "::warning::slice ${{ matrix.target }} is partial — checkpoint is resumable"
           fi
+
+      - name: Assert canonical pointer advancement
+        id: pointer_after
+        # A slice that trained but missed its target exits partial (verify
+        # rc=3); its checkpoint is still resumable and the pointer must have
+        # advanced. Only a failed launch or an invalid checkpoint is exempt.
+        if: |
+          (steps.train.outcome == 'success' || steps.verify.outputs.verify_exit_code == '3') &&
+          steps.pointer_before.outcome == 'success' &&
+          (github.event_name == 'schedule' || inputs.push_to_hub == true)
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python scripts/check_pool_pointer.py \
+            --record-file "pool_pointer_${{ matrix.target }}.json" \
+            --target ${{ matrix.target }} \
+            --hub-repo d4oit/tiny-cats-model \
+            --experiment-id dit-breed-conditioned-v4 \
+            --expect-advanced \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Continue the campaign after a partial slice
+        id: continue
+        # A partial slice (verify rc=3) advanced the pointer but stopped short
+        # of its target. Scheduled campaigns chain the next slice right away
+        # instead of waiting up to 6 h for the next cron tick. Only on
+        # schedule: a manual dispatch must stay one bounded slice.
+        if: |
+          github.event_name == 'schedule' &&
+          steps.verify.outputs.verify_exit_code == '3' &&
+          steps.pointer_after.outcome == 'success' &&
+          needs.plan-slices.outputs.slice_count == '1' &&
+          needs.plan-slices.outputs.campaign_complete != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONTEXT: ${{ toJSON(matrix) }}
+        run: |
+          set -euo pipefail
+          # workflow_dispatch is exempt from the GITHUB_TOKEN event filter,
+          # so this dispatch does start a new run.
+          gh workflow run train-pool.yml \
+            --repo "${{ github.repository }}" \
+            --ref "${{ github.ref_name }}" \
+            -f provider="${{ inputs.provider || 'auto' }}" \
+            -f steps="${{ needs.plan-slices.outputs.target_steps }}" \
+            -f slice_size="${{ inputs.slice_size || '15000' }}" \
+            -f batch_size="${{ inputs.batch_size || '32' }}" \
+            -f lr="${{ inputs.lr || '5e-5' }}" \
+            -f gpu_model="${{ inputs.gpu_model || 'T4' }}" \
+            -f hub_push_interval="${{ inputs.hub_push_interval || '2500' }}"
+          echo "::notice::slice ${{ matrix.target }} was partial; queued the next slice for target ${{ needs.plan-slices.outputs.target_steps }} (context $CONTEXT)"
+
+      - name: Persist pointer progression evidence
+        if: |
+          always() &&
+          steps.pointer_before.outcome == 'success' &&
+          (github.event_name == 'schedule' || inputs.push_to_hub == true)
+        env:
+          POINTER_FILE: pool_pointer_${{ matrix.target }}.json
+          POINTER_AFTER: ${{ steps.pointer_after.outputs.pointer_after }}
+          ASSERTION_OUTCOME: ${{ steps.pointer_after.outcome }}
+          TRAIN_OUTCOME: ${{ steps.train.outcome }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          path = Path(os.environ["POINTER_FILE"])
+          record = json.loads(path.read_text())
+          after = os.environ.get("POINTER_AFTER")
+          if not after and int(record["completed_steps"]) >= int(os.environ["TARGET"]):
+              after = str(record["completed_steps"])
+          record.update(
+              pointer_after=int(after) if after else None,
+              assertion_outcome=os.environ.get("ASSERTION_OUTCOME"),
+              train_outcome=os.environ.get("TRAIN_OUTCOME"),
+              target=int(os.environ["TARGET"]),
+          )
+          path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+          PY
+
+      - name: Annotate slice failure
+        if: |
+          always() &&
+          (steps.train.outcome == 'failure' ||
+           steps.pointer_before.outcome == 'failure' ||
+           steps.pointer_after.outcome == 'failure')
+        run: |
+          ERR="$(grep -aiE 'exceeded its spend limit|error' provider-launch.log kaggle-training.log lightning-training.log 2>/dev/null \
+            | head -3 | tr '\n' ' ' || true)"
+          echo "::error title=Slice ${{ matrix.target }} failed::${ERR:-see provider launch log}"
+
       - name: Upload provider training log
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: provider-training-log-${{ matrix.target }}
@@ -457,7 +458,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload provider report and pointer evidence
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
           name: provider-report-${{ matrix.target }}
@@ -483,10 +484,10 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
 

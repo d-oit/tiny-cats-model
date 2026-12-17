@@ -1979,6 +1979,39 @@ def train_dit_local(
             converged=converged,
         )
 
+    def push_progress_to_hub(step_value: int, reason: str) -> None:
+        """Sync the current checkpoint + state to the Hub (best effort).
+
+        Also called from the signal-shutdown path: Kaggle can terminate a
+        session mid-slice, and a local-only checkpoint is lost when the
+        container stops (issue #231: the campaign stayed at 660,000 because
+        every killed slice never synced its latest save).
+        """
+        if no_hub_push or hub_push_interval <= 0:
+            return
+        logger.info(f"GPU pool: {reason} Hub push at step {step_value}...")
+        try:
+            from gpu_pool import push_checkpoint_to_hub
+
+            push_checkpoint_to_hub(
+                checkpoint_path=output,
+                hub_repo=hub_repo,
+                checkpoint_name="dit_model.pt",
+                experiment_id=manifest["experiment_id"],
+                completed_steps=step_value,
+                training_state_path=str(Path(output).parent / TRAINING_STATE_FILENAME),
+            )
+            push_checkpoint_to_hub(
+                checkpoint_path=ema_output,
+                hub_repo=hub_repo,
+                checkpoint_name="dit_model_ema.pt",
+                experiment_id=manifest["experiment_id"],
+                completed_steps=step_value,
+                training_state_path=str(Path(output).parent / TRAINING_STATE_FILENAME),
+            )
+        except Exception as e:
+            logger.warning(f"GPU pool: {reason} hub push skipped ({e})")
+
     try:
         model.train()
         step = start_step
@@ -2190,34 +2223,7 @@ def train_dit_local(
                             and hub_push_interval > 0
                             and step % hub_push_interval == 0
                         ):
-                            logger.info(f"GPU pool: mid-run Hub push at step {step}...")
-                            try:
-                                from gpu_pool import push_checkpoint_to_hub
-
-                                push_checkpoint_to_hub(
-                                    checkpoint_path=output,
-                                    hub_repo=hub_repo,
-                                    checkpoint_name="dit_model.pt",
-                                    experiment_id=manifest["experiment_id"],
-                                    completed_steps=step,
-                                    training_state_path=str(
-                                        Path(output).parent / TRAINING_STATE_FILENAME
-                                    ),
-                                )
-                                push_checkpoint_to_hub(
-                                    checkpoint_path=ema_output,
-                                    hub_repo=hub_repo,
-                                    checkpoint_name="dit_model_ema.pt",
-                                    experiment_id=manifest["experiment_id"],
-                                    completed_steps=step,
-                                    training_state_path=str(
-                                        Path(output).parent / TRAINING_STATE_FILENAME
-                                    ),
-                                )
-                            except Exception as e:
-                                logger.warning(
-                                    f"GPU pool: mid-run hub push skipped ({e})"
-                                )
+                            push_progress_to_hub(step, "mid-run")
                         if improved:
                             best_loss = selection_loss
                             patience_counter = 0
@@ -2329,6 +2335,9 @@ def train_dit_local(
                         val_loss=last_val_loss,
                         val_loss_ema=last_val_loss_ema,
                     )
+                    # Push before exiting: a provider termination can hard-kill
+                    # the container before the outer finally backstop runs.
+                    push_progress_to_hub(step, "shutdown")
                     # Exit the outer loop too, otherwise every remaining batch
                     # re-runs both 500MB saves until the container is killed.
                     stop_training = True
