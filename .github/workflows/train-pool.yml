@@ -296,6 +296,34 @@ jobs:
           echo "Launch: $CMD"
           eval "$CMD" 2>&1 | tee provider-launch.log
 
+      - name: Show kernel runtime log
+        if: failure()
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+
+          try:
+              path = hf_hub_download(
+                  repo_id="d4oit/tiny-cats-model",
+                  filename=(
+                      "checkpoints/pool/dit-breed-conditioned-v4/latest/"
+                      "kaggle-runtime.log"
+                  ),
+                  repo_type="model",
+                  token=os.environ["HF_TOKEN"],
+                  force_download=True,
+              )
+          except Exception as exc:
+              print(f"::warning::could not fetch kernel runtime log: {exc}")
+          else:
+              lines = open(path, errors="replace").read().splitlines()
+              print("===== kernel runtime log (tail) =====")
+              print("\n".join(lines[-200:]))
+          PY
+
       - name: Write provider report
         if: always()
         env:

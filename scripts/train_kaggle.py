@@ -35,6 +35,7 @@ import logging
 import os
 import shutil
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -89,6 +90,58 @@ def setup_logging(log_file: str | None = None) -> logging.Logger:
         logger.addHandler(fh)
 
     return logger
+
+
+def start_runtime_log_uploader(
+    log_path: Path | str,
+    *,
+    hub_repo: str,
+    experiment_id: str,
+    token: str | None = None,
+    interval_seconds: float = 120.0,
+) -> tuple[threading.Event, Any]:
+    """Mirror the kernel runtime log to the Hub so a dead kernel is diagnosable.
+
+    Kaggle's log endpoint frequently answers 429, so a failed slice leaves no
+    trace of where the kernel stopped. Upload the same log file every
+    ``interval_seconds`` to ``checkpoints/pool/<experiment>/latest/`` on the
+    Hub. Returns ``(stop_event, upload_once)``; failures never raise.
+    """
+    path = Path(log_path)
+    remote = f"checkpoints/pool/{experiment_id}/latest/kaggle-runtime.log"
+    resolved_token = token or os.environ.get("HF_TOKEN")
+
+    def upload_once() -> bool:
+        try:
+            from huggingface_hub import HfApi
+
+            if not path.is_file():
+                return False
+            HfApi(token=resolved_token).upload_file(
+                path_or_fileobj=str(path),
+                path_in_repo=remote,
+                repo_id=hub_repo,
+                repo_type="model",
+                commit_message=f"pool: kaggle runtime log ({experiment_id})",
+            )
+            return True
+        except Exception as exc:
+            print(
+                f"[diagnostics] runtime log upload failed: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            return False
+
+    upload_once()
+    stop = threading.Event()
+
+    def loop() -> None:
+        while not stop.wait(interval_seconds):
+            upload_once()
+
+    threading.Thread(target=loop, daemon=True).start()
+    return stop, upload_once
 
 
 def detect_kaggle_environment() -> dict[str, Any]:
@@ -421,8 +474,28 @@ def main() -> int:
         )
 
     data_dir, checkpoint_dir = setup_kaggle_dirs()
+    runtime_log = checkpoint_dir / "kaggle-runtime.log"
+    setup_logging(str(runtime_log))
     logger.info(f"Data: {data_dir}")
     logger.info(f"Checkpoints: {checkpoint_dir}")
+    logger.info(f"GPU: {env_info['gpu_name']} | Log: {runtime_log}")
+
+    # Keep a copy of the runtime log on the Hub: Kaggle's log API is often
+    # throttled (429), so this is the only way to see where a dead kernel
+    # stopped.
+    stop_log_upload = None
+    upload_log_once = None
+    if (
+        env_info["is_kaggle"]
+        and not args.no_hub_push
+        and (args.hub_token or os.environ.get("HF_TOKEN"))
+    ):
+        stop_log_upload, upload_log_once = start_runtime_log_uploader(
+            runtime_log,
+            hub_repo=args.hub_repo,
+            experiment_id=args.experiment_id,
+            token=args.hub_token or os.environ.get("HF_TOKEN"),
+        )
 
     # Sync-only mode
     if args.sync_only:
@@ -519,6 +592,7 @@ def main() -> int:
             image_size=args.image_size,
             output=output,
             ema_output=ema_output,
+            log_file=str(runtime_log),
             num_workers=args.num_workers,
             mixed_precision=True,
             gradient_clip=args.gradient_clip,
@@ -575,6 +649,10 @@ def main() -> int:
         logger.error(f"Training failed: {e}", exc_info=True)
         return 1
     finally:
+        if stop_log_upload is not None:
+            stop_log_upload.set()
+        if upload_log_once is not None:
+            upload_log_once()
         # Canonical safety net: covers a run that died between push intervals
         # (the trainer's own pushes are interval-boundary only).
         if not args.no_hub_push:
