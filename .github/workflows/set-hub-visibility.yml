@@ -1,0 +1,56 @@
+name: Set Hub Repository Visibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      visibility:
+        description: "Target visibility for d4oit/tiny-cats-model"
+        required: true
+        default: public
+        type: choice
+        options:
+          - public
+          - private
+      confirm:
+        description: "Type d4oit/tiny-cats-model to confirm"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  set-visibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Update Hub repository visibility
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          VISIBILITY: ${{ inputs.visibility }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM" != "d4oit/tiny-cats-model" ]; then
+            echo "::error::confirmation must equal d4oit/tiny-cats-model"
+            exit 1
+          fi
+          pip install --quiet huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = "d4oit/tiny-cats-model"
+          private = os.environ["VISIBILITY"] == "private"
+          api.update_repo_settings(repo_id=repo, private=private, repo_type="model")
+          info = api.model_info(repo_id=repo)
+          print(f"{repo}: private={getattr(info, 'private', 'unknown')}")
+          PY
