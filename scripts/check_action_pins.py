@@ -85,7 +85,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", type=Path)
     args = parser.parse_args(argv)
-    paths = args.paths or [p for p in DEFAULT_PATHS if p.exists()]
+    if args.paths:
+        missing = [p for p in args.paths if not p.exists()]
+        if missing:
+            for path in missing:
+                print(f"::error::path does not exist: {path}")
+            return 1
+        paths = args.paths
+    else:
+        paths = [p for p in DEFAULT_PATHS if p.exists()]
     if not paths:
         print("::error::no workflow or action directories to check")
         return 1

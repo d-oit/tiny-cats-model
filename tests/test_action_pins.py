@@ -48,6 +48,14 @@ def test_local_action_is_valid(tmp_path: Path) -> None:
     assert _run(tmp_path).returncode == 0
 
 
+def test_missing_path_fails(tmp_path: Path) -> None:
+    missing = tmp_path / "does-not-exist"
+    result = _run(missing)
+    assert result.returncode == 1
+    assert "path does not exist" in result.stdout
+    assert str(missing) in result.stdout
+
+
 def test_repository_workflows_are_pinned() -> None:
     result = subprocess.run(
         [sys.executable, str(SCRIPT)],
