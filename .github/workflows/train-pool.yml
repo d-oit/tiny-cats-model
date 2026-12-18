@@ -125,10 +125,18 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           TARGET_STEPS: ${{ inputs.steps || vars.TRAINING_TARGET_STEPS || '600000' }}
+          REQUESTED_STEPS: ${{ inputs.steps }}
         run: |
           set -euo pipefail
           PLANFLAGS=()
           if [ "${{ github.event_name }}" = "schedule" ]; then
+            PLANFLAGS+=(--continuous)
+          fi
+          # A manual dispatch without an explicit steps target must behave like
+          # a scheduled run: the fallback target is only a floor, so an already
+          # passed floor plans the next slice instead of a no-op that closes the
+          # campaign-stall tracker (run 50251956354).
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -z "${REQUESTED_STEPS:-}" ]; then
             PLANFLAGS+=(--continuous)
           fi
           if ! [[ "$TARGET_STEPS" =~ ^[1-9][0-9]*$ ]]; then
