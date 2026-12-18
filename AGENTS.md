@@ -20,6 +20,7 @@ bash scripts/quality-gate.sh
 # Harness sensors (do-harness): computational guardrails, not self-assessment
 npx -y do-harness verify --set verification --changed
 python scripts/check_modal_container_contract.py
+python scripts/check_action_pins.py
 ```
 
 > **do-harness versions:** git hooks prefer `command -v do-harness` over the npx
