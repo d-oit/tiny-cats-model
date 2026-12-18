@@ -575,6 +575,46 @@ jobs:
               print('❌ One or more slices failed (see provider-report-* artifacts)')
           PY
 
+      - name: Report Hub pool storage
+        # A free private Hub repo allows 100 GB; every immutable step snapshot
+        # adds ~1 GB, so surface the current tree size before the next slice.
+        if: |
+          github.event_name == 'schedule' ||
+          inputs.push_to_hub == true
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          pip install --quiet huggingface_hub
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          api = HfApi(token=os.environ["HF_TOKEN"])
+          repo = "d4oit/tiny-cats-model"
+          base = "checkpoints/pool/dit-breed-conditioned-v4"
+          total = 0
+          files = 0
+          snapshots: set[str] = set()
+          try:
+              for item in api.list_repo_tree(
+                  repo, path_in_repo=base, recursive=True, repo_type="model"
+              ):
+                  size = getattr(item, "size", None)
+                  if isinstance(size, int):
+                      total += size
+                      files += 1
+                  path = getattr(item, "path", "")
+                  parts = path[len(base) + 1 :].split("/")
+                  if len(parts) >= 2 and parts[0].startswith("step-"):
+                      snapshots.add(parts[0])
+              print(
+                  f"Hub pool storage: {len(snapshots)} snapshots, {files} files, "
+                  f"{total / (1024 ** 3):.1f} GiB in the current tree "
+                  "(history versions not counted)"
+              )
+          except Exception as exc:
+              print(f"warning: could not compute Hub pool storage: {exc}")
+          PY
+
       - name: Sync campaign-stall issue
         # A failed free-provider chain must reach a human; healthy runs close
         # the tracker, and unhealthy runs open or update it.
@@ -610,11 +650,18 @@ jobs:
             exit 0
           fi
 
-          # A successful slice or an explicit completed-target plan is healthy.
-          if [ "$SLICE_RESULT" = "success" ] || \
-             { [ "$PLAN_RESULT" = "success" ] && [ "$CAMPAIGN_COMPLETE" = "true" ]; }; then
+          # Only a successful slice proves the campaign is healthy. A plan
+          # that finds an already-reached target ran no slice (for example a
+          # manual dispatch with an explicit low target) and must not clear an
+          # open stall tracker (run 50251956354 closed #231 on such a no-op).
+          if [ "$SLICE_RESULT" = "success" ]; then
             close_tracker
             echo "Campaign healthy (planned slices=${SLICES}); tracker issue cleared if any."
+            exit 0
+          fi
+          if [ "$SLICES" = "0" ] && [ "$PLAN_RESULT" = "success" ] && \
+             [ "$CAMPAIGN_COMPLETE" = "true" ]; then
+            echo "No slice planned (target already reached); tracker unchanged."
             exit 0
           fi
 

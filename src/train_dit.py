@@ -186,12 +186,25 @@ def setup_logging(log_file: str | None = None) -> logging.Logger:
     console_handler.setFormatter(formatter)
     logger.addHandler(console_handler)
 
+    file_handler = None
     if log_file:
         Path(log_file).parent.mkdir(parents=True, exist_ok=True)
         file_handler = logging.FileHandler(log_file)
         file_handler.setLevel(logging.INFO)
         file_handler.setFormatter(formatter)
         logger.addHandler(file_handler)
+
+    # The Hub sync code logs under its own module logger. Without these
+    # handlers a failed checkpoint push only reached stderr and never the
+    # runtime log, leaving a dead slice with no diagnosis (issue #231).
+    for helper_name in ("gpu_pool",):
+        helper_logger = logging.getLogger(helper_name)
+        helper_logger.setLevel(logging.INFO)
+        helper_logger.handlers.clear()
+        helper_logger.addHandler(console_handler)
+        if file_handler is not None:
+            helper_logger.addHandler(file_handler)
+        helper_logger.propagate = False
 
     return logger
 
@@ -1993,22 +2006,28 @@ def train_dit_local(
         try:
             from gpu_pool import push_checkpoint_to_hub
 
-            push_checkpoint_to_hub(
-                checkpoint_path=output,
-                hub_repo=hub_repo,
-                checkpoint_name="dit_model.pt",
-                experiment_id=manifest["experiment_id"],
-                completed_steps=step_value,
-                training_state_path=str(Path(output).parent / TRAINING_STATE_FILENAME),
-            )
-            push_checkpoint_to_hub(
-                checkpoint_path=ema_output,
-                hub_repo=hub_repo,
-                checkpoint_name="dit_model_ema.pt",
-                experiment_id=manifest["experiment_id"],
-                completed_steps=step_value,
-                training_state_path=str(Path(output).parent / TRAINING_STATE_FILENAME),
-            )
+            pushed = []
+            for checkpoint_name, checkpoint_path in (
+                ("dit_model.pt", output),
+                ("dit_model_ema.pt", ema_output),
+            ):
+                ok = push_checkpoint_to_hub(
+                    checkpoint_path=checkpoint_path,
+                    hub_repo=hub_repo,
+                    checkpoint_name=checkpoint_name,
+                    experiment_id=manifest["experiment_id"],
+                    completed_steps=step_value,
+                    training_state_path=str(
+                        Path(output).parent / TRAINING_STATE_FILENAME
+                    ),
+                )
+                pushed.append((checkpoint_name, bool(ok)))
+            failed = [name for name, ok in pushed if not ok]
+            if failed:
+                logger.warning(
+                    f"GPU pool: {reason} Hub push FAILED at step {step_value} "
+                    f"for {', '.join(failed)}"
+                )
         except Exception as e:
             logger.warning(f"GPU pool: {reason} hub push skipped ({e})")
 
@@ -2215,15 +2234,6 @@ def train_dit_local(
                             val_loss=val_loss,
                             val_loss_ema=val_loss_ema,
                         )
-                        # Mid-run Hub push (cadence-capped) so a cancelled
-                        # slice still syncs its latest checkpoint for
-                        # cross-provider resume (train-pool.yml).
-                        if (
-                            not no_hub_push
-                            and hub_push_interval > 0
-                            and step % hub_push_interval == 0
-                        ):
-                            push_progress_to_hub(step, "mid-run")
                         if improved:
                             best_loss = selection_loss
                             patience_counter = 0
@@ -2277,9 +2287,25 @@ def train_dit_local(
                                 f"{steps:,} — recording completed_steps={step:,}, "
                                 "converged=true"
                             )
+                            # Sync the converged state before leaving: the
+                            # boundary push above ran before the plateau was
+                            # evaluated and carried converged=false, so the
+                            # Hub would otherwise never see the run as finished
+                            # for its target (slice 675000, 2026-12-18).
+                            push_progress_to_hub(step, "converged")
                             converged_early = True
                             stop_training = True
                             break
+
+                        # Mid-run Hub push (cadence-capped) so a cancelled
+                        # slice still syncs its latest checkpoint for
+                        # cross-provider resume (train-pool.yml).
+                        if (
+                            not no_hub_push
+                            and hub_push_interval > 0
+                            and step % hub_push_interval == 0
+                        ):
+                            push_progress_to_hub(step, "mid-run")
 
                     # Generate samples
                     if step % sample_interval == 0:
