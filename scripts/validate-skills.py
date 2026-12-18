@@ -157,6 +157,17 @@ def main() -> int:
     print("  Agent Skills Validation (agentskills.io specification)")
     print("=" * 59)
     print()
+    if not skills_dir.exists():
+        log_error(f"Skills directory does not exist: {skills_dir}")
+        return 1
+    if not skills_dir.is_dir():
+        log_error(f"Skills path is not a directory: {skills_dir}")
+        return 1
+    try:
+        next(skills_dir.iterdir(), None)
+    except OSError as exc:
+        log_error(f"Skills directory is not readable: {skills_dir} ({exc})")
+        return 1
     valid, invalid = validate_skills_directory(skills_dir)
     print()
     print("-" * 59)
@@ -165,6 +176,9 @@ def main() -> int:
         log_error(f"Validation failed: {invalid} skill(s) with errors")
         print()
         print("See: https://agentskills.io/specification#validation")
+        return 1
+    if valid == 0:
+        log_error(f"Validation failed: no skills discovered in {skills_dir}")
         return 1
     log_success(f"All {valid} skills passed validation!")
     return 0
