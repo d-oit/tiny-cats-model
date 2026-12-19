@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type DragEvent } from "react";
 
 import { useInference } from "../../hooks/useInference";
 import {
@@ -50,7 +50,22 @@ export default function ClassifyPage() {
   const handleFileSelect = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    await processFile(file);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  };
 
+  const handleDrop = async (event: DragEvent<HTMLElement>) => {
+    event.preventDefault();
+    if (!ready || isProcessing) return;
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length !== 1) {
+      setError("Drop exactly one image file.");
+      return;
+    }
+    await processFile(files[0]);
+  };
+
+  const processFile = async (file: File) => {
     setError(null);
     setResult(null);
     resetPreview();
@@ -100,7 +115,6 @@ export default function ClassifyPage() {
     } finally {
       closeDecoded?.();
       setIsProcessing(false);
-      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -212,6 +226,11 @@ export default function ClassifyPage() {
               aria-disabled={!ready || isProcessing}
               data-testid="classify-dropzone"
               onClick={handleUploadClick}
+              onDragOver={(event) => {
+                event.preventDefault();
+                if (ready && !isProcessing) event.dataTransfer.dropEffect = "copy";
+              }}
+              onDrop={handleDrop}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -135,6 +136,109 @@ def test_validate_snapshot_rejects_missing_required_pointer_filename(
             target=TARGET,
             experiment_id=EXPERIMENT_ID,
         )
+
+
+class TestReleaseReadiness:
+    """The preflight is read-only and refuses a target main has passed."""
+
+    def test_target_ahead_of_main_is_ready(self) -> None:
+        readiness = release.check_release_readiness(
+            target=TARGET,
+            experiment_id=EXPERIMENT_ID,
+            source_revision="a" * 40,
+            main_step=540_000,
+        )
+
+        assert readiness["ready"] is True
+        assert readiness["reasons"] == []
+
+    def test_target_passed_by_main_is_blocked(self) -> None:
+        """Target 600000 with main at 615000 must not publish or rewind."""
+        readiness = release.check_release_readiness(
+            target=TARGET,
+            experiment_id=EXPERIMENT_ID,
+            source_revision="a" * 40,
+            main_step=615_000,
+        )
+
+        assert readiness["ready"] is False
+        assert "615000" in readiness["reasons"][0]
+        assert "rewind" in readiness["reasons"][0]
+
+    def test_missing_main_pointer_is_reported_but_ready(self) -> None:
+        readiness = release.check_release_readiness(
+            target=TARGET,
+            experiment_id=EXPERIMENT_ID,
+            source_revision="a" * 40,
+            main_step=None,
+        )
+
+        assert readiness["ready"] is True
+        assert readiness["warnings"]
+
+    def test_main_step_reads_the_pointer(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import huggingface_hub
+
+        pointer = tmp_path / "manifest.json"
+        pointer.write_text(
+            json.dumps({"completed_steps": 615_000, "step_dir": "step-615000"})
+        )
+        monkeypatch.setattr(
+            huggingface_hub, "hf_hub_download", lambda **_: str(pointer)
+        )
+
+        assert release.read_main_step(token="t", experiment_id=EXPERIMENT_ID) == 615_000
+
+    def test_missing_pointer_on_main_returns_none(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import huggingface_hub
+
+        def missing(**_):
+            raise RuntimeError("404 Client Error: EntryNotFoundError")
+
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", missing)
+
+        assert release.read_main_step(token="t", experiment_id=EXPERIMENT_ID) is None
+
+    def test_malformed_pointer_raises(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import huggingface_hub
+
+        pointer = tmp_path / "manifest.json"
+        pointer.write_text(json.dumps({"step_dir": "step-1"}))
+        monkeypatch.setattr(
+            huggingface_hub, "hf_hub_download", lambda **_: str(pointer)
+        )
+
+        with pytest.raises(ValueError, match="completed_steps"):
+            release.read_main_step(token="t", experiment_id=EXPERIMENT_ID)
+
+    def test_preflight_only_makes_no_downloads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HF_TOKEN", "t")
+        monkeypatch.setattr(
+            release, "resolve_source_revision", lambda *a, **k: "a" * 40
+        )
+        monkeypatch.setattr(release, "read_main_step", lambda **k: 615_000)
+        monkeypatch.setattr(
+            release,
+            "_load_source",
+            lambda *a, **k: pytest.fail("preflight must not download"),
+        )
+
+        outputs = tmp_path / "outputs"
+        assert (
+            release.main(
+                ["--target", str(TARGET), "--outputs", str(outputs), "--preflight-only"]
+            )
+            == 1
+        )
+        assert not any(outputs.iterdir())
 
 
 @pytest.mark.parametrize(

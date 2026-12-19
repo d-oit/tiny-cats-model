@@ -233,6 +233,88 @@ def _run(command: list[str], *, env: dict[str, str] | None = None) -> None:
     subprocess.run(command, cwd=ROOT, env=env, check=True)
 
 
+def read_main_step(*, token: str, experiment_id: str) -> int | None:
+    """Completed step the pool's main pointer currently advertises.
+
+    Returns None when main has no readable pointer yet; raises when the
+    pointer exists but is malformed, since then readiness cannot be judged.
+    """
+    from huggingface_hub import hf_hub_download
+
+    try:
+        path = hf_hub_download(
+            repo_id=REPO_ID,
+            filename=f"{POOL_BASE}/{experiment_id}/latest/manifest.json",
+            repo_type="model",
+            revision="main",
+            token=token,
+        )
+    except Exception as error:
+        message = str(error)
+        if (
+            "404" in message
+            or "EntryNotFound" in message
+            or "not found" in message.lower()
+        ):
+            return None
+        raise RuntimeError(f"Cannot read the pool pointer on main: {error}") from error
+    pointer = read_json_object(Path(path), "pool pointer")
+    completed = pointer.get("completed_steps")
+    if not isinstance(completed, int) or isinstance(completed, bool):
+        raise ValueError(f"Pool pointer has no integer completed_steps: {completed!r}")
+    return completed
+
+
+def check_release_readiness(
+    *,
+    target: int,
+    experiment_id: str,
+    source_revision: str,
+    main_step: int | None,
+) -> dict[str, Any]:
+    """Read-only preflight describing whether a release can proceed.
+
+    ``ready`` is False when main already advanced past the target: publishing
+    would then rewind the pointer, so the release must be refused before any
+    expensive export or upload. A source behind main is only reported.
+    """
+    reasons: list[str] = []
+    if main_step is None:
+        warnings = [
+            "main has no pool pointer yet; the source revision is authoritative"
+        ]
+    else:
+        warnings = []
+        if main_step > target:
+            reasons.append(
+                f"main is already at step {main_step}, past the target {target}; "
+                "publishing would rewind the training pointer"
+            )
+        elif main_step < target:
+            warnings.append(
+                f"main is at step {main_step}, behind the target {target}; "
+                "the release will advance it"
+            )
+    readiness = {
+        "target": target,
+        "experiment_id": experiment_id,
+        "source_revision": source_revision,
+        "main_step": main_step,
+        "ready": not reasons,
+        "reasons": reasons,
+        "warnings": warnings,
+    }
+    print(
+        f"Release readiness: target={target} source={source_revision} "
+        f"main_step={main_step} ready={readiness['ready']}"
+    )
+    for reason in reasons:
+        print(f"  blocked: {reason}")
+    for warning in warnings:
+        print(f"  note: {warning}")
+    return readiness
+
+
 def _build_release(
     outputs: Path,
     *,
@@ -441,6 +523,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--outputs", type=Path, default=Path("outputs"))
     parser.add_argument("--source-revision", default=None)
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument(
+        "--preflight-only",
+        action="store_true",
+        help="Print release readiness and exit without downloading or building",
+    )
     return parser.parse_args(argv)
 
 
@@ -461,6 +548,16 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     source_revision = resolve_source_revision(args.source_revision, token, REPO_ID)
+    readiness = check_release_readiness(
+        target=args.target,
+        experiment_id=args.experiment_id,
+        source_revision=source_revision,
+        main_step=read_main_step(token=token, experiment_id=args.experiment_id),
+    )
+    if args.preflight_only:
+        return 0 if readiness["ready"] else 1
+    if not readiness["ready"]:
+        raise ValueError("Release preflight failed: " + "; ".join(readiness["reasons"]))
     staged, _, checkpoint_digest = _load_source(
         outputs,
         source_revision=source_revision,

@@ -58,13 +58,104 @@ test.describe('Classification Page', () => {
 
   test('should accept image file upload via drag and drop', async ({ page }) => {
     const testImagePath = path.join(assetsDir, 'cat1.jpg');
+    const bytes = require('fs').readFileSync(testImagePath).toString('base64');
+    const dropzone = page.getByTestId('classify-dropzone');
+    await expect(dropzone).toBeVisible();
+    await expect(dropzone).toHaveAttribute('aria-disabled', 'false', {
+      timeout: 60000,
+    });
 
-    // Trigger file input click to upload
-    const fileInput = page.locator('input[type="file"]');
-    await fileInput.setInputFiles(testImagePath);
+    // Dispatch a real drop event carrying the file, not the hidden input.
+    // React delegates at the root, so the event must bubble to #root.
+    await dropzone.evaluate(
+      (element, payload) => {
+        const binary = atob(payload.bytes);
+        const data = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) {
+          data[index] = binary.charCodeAt(index);
+        }
+        const file = new File([data], payload.name, { type: 'image/jpeg' });
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        const root = document.getElementById('root') ?? document.body;
+        root.dispatchEvent(
+          new DragEvent('dragover', {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+        element.dispatchEvent(
+          new DragEvent('drop', {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      },
+      { bytes, name: 'cat1.jpg' }
+    );
 
-    // Verify upload was successful
-    await expect(page.locator('img[alt="Preview"]')).toBeVisible({ timeout: 5000 });
+    // The preview's alt text is "Preview of the uploaded image"; the old
+    // exact-match selector never matched it.
+    await expect(page.getByAltText(/^Preview/)).toBeVisible({ timeout: 15000 });
+    await expect(page.getByTestId('classification-result')).toBeVisible({ timeout: 15000 });
+  });
+
+  test('should reject a corrupt file drop without navigating', async ({ page }) => {
+    const bytes = require('fs')
+      .readFileSync(path.join(assetsDir, 'corrupt.jpg'))
+      .toString('base64');
+    const dropzone = page.getByTestId('classify-dropzone');
+    await expect(dropzone).toHaveAttribute('aria-disabled', 'false', {
+      timeout: 60000,
+    });
+
+    await dropzone.evaluate(
+      (element, payload) => {
+        const binary = atob(payload.bytes);
+        const data = new Uint8Array(binary.length);
+        for (let index = 0; index < binary.length; index++) {
+          data[index] = binary.charCodeAt(index);
+        }
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([data], payload.name, { type: 'image/jpeg' }));
+        element.dispatchEvent(
+          new DragEvent('drop', {
+            dataTransfer: transfer,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      },
+      { bytes, name: 'corrupt.jpg' }
+    );
+
+    await expect(page.locator('.MuiAlert-root').filter({ hasText: /image|corrupt|decode/i })).toBeVisible({ timeout: 10000 });
+    await expect(page).toHaveURL(/#\/classify$/);
+  });
+
+  test('should reject a multi-file drop', async ({ page }) => {
+    const dropzone = page.getByTestId('classify-dropzone');
+    await expect(dropzone).toHaveAttribute('aria-disabled', 'false', {
+      timeout: 60000,
+    });
+
+    await dropzone.evaluate((element) => {
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array([1, 2, 3])], 'a.png', { type: 'image/png' }));
+      transfer.items.add(new File([new Uint8Array([4, 5, 6])], 'b.png', { type: 'image/png' }));
+      element.dispatchEvent(
+        new DragEvent('drop', {
+          dataTransfer: transfer,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+
+    await expect(page.getByText('Drop exactly one image file.')).toBeVisible();
+    await expect(page.locator('img[alt="Preview"]')).toHaveCount(0);
   });
 
   test('should display try another image button after upload', async ({ page }) => {

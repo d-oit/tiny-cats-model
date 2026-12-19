@@ -45,11 +45,14 @@ export function useGeneration() {
   // The first request may hit a cold remote GPU and take noticeably longer.
   const coldStartRef = useRef(true);
   const aliveRef = useRef(true);
+  const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      // Abort in-flight work on unmount so nothing resolves into a dead tree.
+      controllerRef.current?.abort();
     };
   }, []);
 
@@ -70,14 +73,21 @@ export function useGeneration() {
       }
 
       const coldStart = coldStartRef.current;
+      const controller = new AbortController();
+      controllerRef.current = controller;
       if (aliveRef.current) {
         setStatus({ kind: "generating", coldStart });
       }
 
       try {
-        const result = await generateRemoteImage(apiUrl, options, token);
+        const result = await generateRemoteImage(
+          apiUrl,
+          options,
+          token,
+          controller.signal
+        );
         coldStartRef.current = false;
-        if (aliveRef.current) {
+        if (aliveRef.current && !controller.signal.aborted) {
           setStatus({ kind: "success", result, coldStart: false });
         }
         return result;
@@ -86,14 +96,24 @@ export function useGeneration() {
           error instanceof GeneratorApiError
             ? error
             : new GeneratorApiError("unknown", "Generation failed unexpectedly.");
-        if (aliveRef.current) {
+        if (aliveRef.current && !controller.signal.aborted) {
           setStatus({ kind: "error", error: wrapped, coldStart });
         }
         throw wrapped;
+      } finally {
+        if (controllerRef.current === controller) controllerRef.current = null;
       }
     },
     [apiUrl]
   );
 
-  return { apiUrl, status, generate };
+  // Cancels the browser request. The server may still finish the work and
+  // count quota; this only stops the client from waiting or updating.
+  const cancel = useCallback(() => {
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    if (aliveRef.current) setStatus({ kind: "idle" });
+  }, []);
+
+  return { apiUrl, status, generate, cancel };
 }

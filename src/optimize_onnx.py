@@ -544,6 +544,13 @@ def validate_accuracy(
         str(quantized_model_path), providers=["CPUExecutionProvider"]
     )
     input_name = original_session.get_inputs()[0].name
+    # Synthetic classifier validation must feed the graph's real spatial
+    # contract (the shipped classifier is fixed at 224x224); a hardcoded
+    # default size made every non-standard export look broken.
+    if model_type == "classifier" and validation_data_dir is None:
+        graph_shape = original_session.get_inputs()[0].shape
+        if len(graph_shape) == 4 and isinstance(graph_shape[2], int):
+            image_size = graph_shape[2]
     real_reader = None
     if model_type == "classifier" and validation_data_dir is not None:
         real_reader = RealImageCalibrationDataReader(
@@ -1004,6 +1011,7 @@ def optimize_onnx(
         else output_dir / f"{base_name}_quantization_report.json"
     )
     results["report_path"] = str(report)
+    results["output_path"] = str(output_path)
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n")
     if require_parity and model_type == "classifier":

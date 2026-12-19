@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import shutil
 import tempfile
 from datetime import datetime
@@ -581,7 +582,13 @@ def upload_to_huggingface(
                 f"Copied ONNX classifier: {onnx_classifier_path} → {classifier_dir / 'model.onnx'}"
             )
 
-        if quantized_classifier_path and Path(quantized_classifier_path).exists():
+        if quantized_classifier_path:
+            # A requested quantized model that is absent would silently
+            # publish a release without it, so treat it as an error.
+            if not Path(quantized_classifier_path).exists():
+                raise FileNotFoundError(
+                    f"Requested quantized classifier is missing: {quantized_classifier_path}"
+                )
             shutil.copy(
                 quantized_classifier_path, classifier_dir / "model_quantized.onnx"
             )
@@ -600,7 +607,11 @@ def upload_to_huggingface(
                 f"Copied ONNX generator: {onnx_generator_path} → {generator_dir / 'model.onnx'}"
             )
 
-        if quantized_generator_path and Path(quantized_generator_path).exists():
+        if quantized_generator_path:
+            if not Path(quantized_generator_path).exists():
+                raise FileNotFoundError(
+                    f"Requested quantized generator is missing: {quantized_generator_path}"
+                )
             shutil.copy(
                 quantized_generator_path, generator_dir / "model_quantized.onnx"
             )
@@ -667,8 +678,12 @@ def upload_to_huggingface(
                 "README.md",
                 "classifier/model.pt" if classifier_path else None,
                 "classifier/model.onnx" if onnx_classifier_path else None,
+                "classifier/model_quantized.onnx"
+                if quantized_classifier_path
+                else None,
                 "generator/model.pt" if generator_path else None,
                 "generator/model.onnx" if onnx_generator_path else None,
+                "generator/model_quantized.onnx" if quantized_generator_path else None,
                 "evaluation/evaluation_report.json" if evaluation_report_path else None,
                 "benchmarks/benchmark_report.json" if benchmark_report_path else None,
             ],
@@ -787,7 +802,16 @@ def main() -> None:
         logger.info("=" * 60)
         logger.info(f"Repository: {result['repo_id']}")
         logger.info(f"URL: {result['url']}")
+        logger.info(f"Revision: {result['revision']}")
         logger.info(f"Timestamp: {result['timestamp']}")
+        # Surface the immutable revision and uploaded files to the workflow so
+        # it can verify the published bytes instead of listing the repo.
+        destination = os.environ.get("GITHUB_OUTPUT")
+        if destination:
+            uploaded = " ".join(name for name in result["files_uploaded"] if name)
+            with open(destination, "a", encoding="utf-8") as handle:
+                handle.write(f"revision={result['revision'] or ''}\n")
+                handle.write(f"files={uploaded}\n")
 
     except AuthenticationError as e:
         logger.error("=" * 60)

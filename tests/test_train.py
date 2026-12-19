@@ -20,7 +20,9 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from model import cats_model
 from train import (
+    best_checkpoint_path,
     load_checkpoint,
+    resume_best_val_acc,
     save_checkpoint,
     train_one_epoch,
     validate,
@@ -315,6 +317,94 @@ class TestCheckpointResume:
 
         best_path = temp_dir / "best_checkpoint.pt"
         assert best_path.exists()
+
+    def test_checkpoint_latest_does_not_overwrite_best(
+        self, temp_dir: Path, simple_model: nn.Module, logger: logging.Logger
+    ) -> None:
+        """A worse epoch writes the resume checkpoint, never the best one."""
+        opt = torch.optim.Adam(simple_model.parameters(), lr=1e-3)
+        ckpt_path = temp_dir / "checkpoint.pt"
+
+        save_checkpoint(
+            simple_model,
+            opt,
+            epoch=1,
+            val_acc=0.90,
+            path=ckpt_path,
+            logger=logger,
+            is_best=True,
+        )
+        save_checkpoint(
+            simple_model,
+            opt,
+            epoch=2,
+            val_acc=0.70,
+            path=ckpt_path,
+            logger=logger,
+            is_best=False,
+        )
+
+        latest = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+        best = torch.load(
+            best_checkpoint_path(ckpt_path), map_location="cpu", weights_only=False
+        )
+        assert latest["epoch"] == 2
+        assert latest["val_acc"] == 0.70
+        assert best["epoch"] == 1
+        assert best["val_acc"] == 0.90
+
+    def test_resume_carries_best_score_across_worse_epoch(
+        self, temp_dir: Path, simple_model: nn.Module, logger: logging.Logger
+    ) -> None:
+        """0.90 -> 0.70 must still reject 0.80 after a resume."""
+        opt = torch.optim.Adam(simple_model.parameters(), lr=1e-3)
+        ckpt_path = temp_dir / "checkpoint.pt"
+
+        save_checkpoint(
+            simple_model,
+            opt,
+            epoch=1,
+            val_acc=0.90,
+            path=ckpt_path,
+            logger=logger,
+            is_best=True,
+        )
+        save_checkpoint(
+            simple_model,
+            opt,
+            epoch=2,
+            val_acc=0.70,
+            path=ckpt_path,
+            logger=logger,
+            is_best=False,
+        )
+
+        resumed_best = resume_best_val_acc(ckpt_path)
+        assert resumed_best == 0.90
+        # 0.80 is not an improvement over the carried best, so it must not
+        # become the new maximum after a resume.
+        assert resumed_best is not None and resumed_best >= 0.80
+        assert best_checkpoint_path(ckpt_path) == temp_dir / "best_checkpoint.pt"
+
+    def test_resume_falls_back_to_latest_without_best(
+        self, temp_dir: Path, simple_model: nn.Module, logger: logging.Logger
+    ) -> None:
+        """Runs predating the best checkpoint still resume from the latest."""
+        opt = torch.optim.Adam(simple_model.parameters(), lr=1e-3)
+        ckpt_path = temp_dir / "checkpoint.pt"
+
+        save_checkpoint(
+            simple_model,
+            opt,
+            epoch=3,
+            val_acc=0.66,
+            path=ckpt_path,
+            logger=logger,
+        )
+
+        assert not (temp_dir / "best_checkpoint.pt").exists()
+        assert resume_best_val_acc(ckpt_path) == 0.66
+        assert resume_best_val_acc(temp_dir / "missing.pt") is None
 
 
 class TestOOMRecovery:

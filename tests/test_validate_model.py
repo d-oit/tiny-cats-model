@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -165,6 +166,105 @@ class TestSkippedChecks:
 
         assert report.passed is False
         assert report.warnings == ["Size: big"]
+
+
+class TestOnnxConsistency:
+    """The ONNX check must feed the exported graph's real contract."""
+
+    @staticmethod
+    def _export(
+        tmp_path: Path, checkpoint: Path, *, perturb: bool = False
+    ) -> tuple[Path, Path]:
+        import onnx
+
+        checkpoint_data = torch.load(checkpoint, map_location="cpu", weights_only=False)
+        model, is_generative = vm.build_model_from_checkpoint(checkpoint_data)
+        model.eval()
+        if perturb:
+            # The exported graph no longer matches the checkpoint it claims to
+            # represent, which is exactly what the check must catch.
+            with torch.no_grad():
+                for parameter in model.parameters():
+                    # Additive: TinyDiT zero-initializes its final layer, and
+                    # scaling zero keeps the output identically zero.
+                    parameter.add_(0.5)
+        example: tuple[Any, ...]
+        names: tuple[str, ...]
+        if is_generative:
+            example = (
+                torch.randn(1, 3, model.image_size, model.image_size),
+                torch.tensor([0.5]),
+                torch.tensor([0]),
+            )
+            names = ("noise", "timestep", "breed")
+        else:
+            from model_contract import CLASSIFIER_IMAGE_SIZE
+
+            example = (torch.randn(1, 3, CLASSIFIER_IMAGE_SIZE, CLASSIFIER_IMAGE_SIZE),)
+            names = ("input",)
+        onnx_path = tmp_path / "model.onnx"
+        torch.onnx.export(
+            model,
+            example,
+            str(onnx_path),
+            input_names=list(names),
+            output_names=["velocity"] if is_generative else ["output"],
+            opset_version=18,
+            dynamo=False,
+        )
+        onnx.checker.check_model(onnx.load(str(onnx_path)))
+        return checkpoint, onnx_path
+
+    def test_matched_generator_export_passes(
+        self, tmp_path: Path, tiny_dit_checkpoint: Path
+    ) -> None:
+        pytest.importorskip("onnx")
+        pytest.importorskip("onnxruntime")
+        checkpoint, onnx_path = self._export(tmp_path, tiny_dit_checkpoint)
+
+        result = vm.validate_onnx_export(checkpoint, onnx_path)
+
+        assert result.skipped is False
+        assert result.passed is True, result.message
+        assert result.name == "ONNX Output Consistency"
+
+    def test_matched_classifier_export_passes(self, tmp_path: Path) -> None:
+        pytest.importorskip("onnx")
+        pytest.importorskip("onnxruntime")
+        from model import cats_model
+
+        model = cats_model(num_classes=2)
+        checkpoint = tmp_path / "classifier.pt"
+        torch.save(
+            {
+                "model_state_dict": model.state_dict(),
+                "config": {"num_classes": 2},
+                "val_acc": 0.9,
+            },
+            checkpoint,
+        )
+        checkpoint, onnx_path = self._export(tmp_path, checkpoint)
+
+        result = vm.validate_onnx_export(checkpoint, onnx_path)
+
+        assert result.skipped is False
+        assert result.passed is True, result.message
+
+    def test_perturbed_export_fails(
+        self, tmp_path: Path, tiny_dit_checkpoint: Path
+    ) -> None:
+        pytest.importorskip("onnx")
+        pytest.importorskip("onnxruntime")
+
+        checkpoint, onnx_path = self._export(
+            tmp_path, tiny_dit_checkpoint, perturb=True
+        )
+
+        result = vm.validate_onnx_export(checkpoint, onnx_path)
+
+        assert result.skipped is False
+        assert result.passed is False
+        assert "differs from PyTorch" in result.message
 
 
 class TestSampleQualityGate:

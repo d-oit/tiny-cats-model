@@ -67,6 +67,81 @@ test.describe('Generation Page (remote API)', () => {
     expect(download.suggestedFilename()).toMatch(/^cat_.*\.png$/);
   });
 
+  test('keeps the successful image identity after a later request fails', async ({ page }) => {
+    await page.getByTestId('access-token').fill(VALID_TOKEN);
+    await page.getByRole('combobox', { name: 'Cat Breed' }).click();
+    await page.locator('[role="option"]:has-text("Bengal")').click();
+    await page.getByTestId('noise-seed').fill('5150');
+    await page.getByTestId('generate-button').click();
+
+    const image = page.getByTestId('generated-image');
+    await expect(image).toBeVisible({ timeout: 30_000 });
+    const successfulSrc = await image.getAttribute('src');
+    await expect(page.getByTestId('resolved-seed')).toContainText('Breed: Bengal');
+
+    // Change the selection, then fail the next request (429 quota).
+    await page.getByRole('combobox', { name: 'Cat Breed' }).click();
+    await page.locator('[role="option"]:has-text("Birman")').click();
+    await page.getByTestId('access-token').fill(QUOTA_TOKEN);
+    await page.getByTestId('generate-button').click();
+    await expect(page.getByText(/Daily generation limit reached/)).toBeVisible({
+      timeout: 15_000,
+    });
+
+    // The existing result must still describe Bengal, not the new selection.
+    await expect(image).toHaveAttribute('src', successfulSrc as string);
+    await expect(image).toHaveAttribute('alt', /Bengal/);
+    await expect(page.getByTestId('resolved-seed')).toContainText('Breed: Bengal');
+    await expect(page.getByTestId('resolved-seed')).toContainText('Seed: 5150');
+
+    const downloadPromise = page.waitForEvent('download');
+    await page.getByTestId('download-button').click();
+    expect((await downloadPromise).suggestedFilename()).toBe(
+      'cat_bengal_seed_5150.png'
+    );
+
+    // A successful Birman request replaces the identity.
+    await page.getByTestId('access-token').fill(VALID_TOKEN);
+    await page.getByTestId('generate-button').click();
+    await expect(page.getByTestId('resolved-seed')).toContainText('Breed: Birman', {
+      timeout: 30_000,
+    });
+  });
+
+  test('cancels a pending request and ignores its late result', async ({ page }) => {
+    // A prior successful image must survive the cancelled request.
+    await page.getByTestId('access-token').fill(VALID_TOKEN);
+    await page.getByTestId('generate-button').click();
+    const image = page.getByTestId('generated-image');
+    await expect(image).toBeVisible({ timeout: 30_000 });
+    const previousSrc = await image.getAttribute('src');
+    const previousCaption = await page.getByTestId('resolved-seed').innerText();
+
+    // A slow request, cancelled before the mock answers (2.5s delay).
+    await page.getByTestId('access-token').fill(SLOW_TOKEN);
+    await page.getByTestId('generate-button').click();
+    await expect(page.getByTestId('cancel-button')).toBeVisible();
+    await page.getByTestId('cancel-button').click();
+
+    // Controls are usable again immediately.
+    await expect(page.getByTestId('generate-button')).toBeEnabled();
+    await expect(page.getByTestId('access-token')).toBeEnabled();
+    await expect(page.getByTestId('breed-select')).toBeEnabled();
+    await expect(page.getByTestId('cancel-button')).toHaveCount(0);
+    await expect(page.getByText(/Generation cancelled/)).toHaveCount(0);
+
+    // The prior image is preserved, and the late mock response never lands.
+    await expect(image).toHaveAttribute('src', previousSrc as string);
+    await expect(page.getByTestId('resolved-seed')).toHaveText(previousCaption);
+    await page.waitForTimeout(3000);
+    await expect(image).toHaveAttribute('src', previousSrc as string);
+
+    // Another request still works after cancellation.
+    await page.getByTestId('access-token').fill(VALID_TOKEN);
+    await page.getByTestId('generate-button').click();
+    await expect(page.getByTestId('generate-button')).toBeEnabled({ timeout: 30_000 });
+  });
+
   test('disables controls while waiting for the remote generator', async ({ page }) => {
     await page.getByTestId('access-token').fill(SLOW_TOKEN);
     await page.getByTestId('generate-button').click();
