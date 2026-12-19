@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { MAX_GENERATOR_SEED } from "../../api/generatorApi";
 import { CAT_BREEDS } from "../../constants";
@@ -29,24 +29,35 @@ import {
 } from "@mui/material";
 
 export default function GeneratePage() {
-  const { apiUrl, status, generate } = useGeneration();
+  const { apiUrl, status, generate, cancel } = useGeneration();
   const configured = Boolean(apiUrl);
   const isGenerating = status.kind === "generating";
   const coldStart = status.kind === "generating" && status.coldStart;
+
+  // Each request gets an id: a cancelled request can still resolve later, and
+  // its result must never overwrite the image shown after cancellation.
+  const requestIdRef = useRef(0);
 
   const [accessToken, setAccessToken] = useState("");
   const [breedIndex, setBreedIndex] = useState<number>(0);
   const [seedInput, setSeedInput] = useState("");
   const [inputError, setInputError] = useState<string | null>(null);
 
-  const [generatedImage, setGeneratedImage] = useState<string | null>(null);
-  const [lastSeed, setLastSeed] = useState<number | null>(null);
-  const [generationSeconds, setGenerationSeconds] = useState<number | null>(null);
+  // One record per successful generation: the image, the breed it was
+  // requested for, the resolved seed and the server time. They must always
+  // change together, or a failed request would relabel the previous image
+  // with the currently selected breed.
+  const [result, setResult] = useState<{
+    image: string;
+    breedName: string;
+    seed: number | null;
+    seconds: number | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (!generatedImage) return;
-    return () => URL.revokeObjectURL(generatedImage);
-  }, [generatedImage]);
+    if (!result) return;
+    return () => URL.revokeObjectURL(result.image);
+  }, [result]);
 
   const parsedSeed = (): number | null => {
     if (seedInput.trim() === "") return null;
@@ -71,15 +82,32 @@ export default function GeneratePage() {
     }
     setInputError(null);
 
+    const requestedBreed =
+      CAT_BREEDS.find((breed) => breed.index === breedIndex)?.name || "Other";
+    const requestId = ++requestIdRef.current;
     try {
-      const result = await generate({ breedIndex, seed }, accessToken);
-      if (generatedImage) URL.revokeObjectURL(generatedImage);
-      setGeneratedImage(URL.createObjectURL(result.image));
-      setLastSeed(result.seed);
-      setGenerationSeconds(result.generationSeconds);
+      const response = await generate({ breedIndex, seed }, accessToken);
+      if (requestId !== requestIdRef.current) {
+        // Cancelled or superseded while in flight: drop the late result
+        // without creating an object URL nobody would revoke.
+        return;
+      }
+      // Replacing the record revokes the previous object URL via the effect.
+      setResult({
+        image: URL.createObjectURL(response.image),
+        breedName: requestedBreed,
+        seed: response.seed,
+        seconds: response.generationSeconds,
+      });
     } catch {
-      // API errors are surfaced through `status`; keep the previous image.
+      // API errors are surfaced through `status`; the previous result (and
+      // its breed, seed and filename) is deliberately kept unchanged.
     }
+  };
+
+  const handleCancel = () => {
+    requestIdRef.current += 1;
+    cancel();
   };
 
   const handleRandomizeSeed = () => {
@@ -87,17 +115,15 @@ export default function GeneratePage() {
   };
 
   const handleReuseSeed = () => {
-    if (lastSeed !== null) setSeedInput(String(lastSeed));
+    if (result?.seed != null) setSeedInput(String(result.seed));
   };
 
-  const breedName = CAT_BREEDS.find((b) => b.index === breedIndex)?.name || "Other";
-
   const handleDownload = () => {
-    if (!generatedImage) return;
-    const stem = breedName.toLowerCase().replace(/\s+/g, "_");
+    if (!result) return;
+    const stem = result.breedName.toLowerCase().replace(/\s+/g, "_");
     const link = document.createElement("a");
-    link.href = generatedImage;
-    link.download = `cat_${stem}_seed_${lastSeed ?? "random"}.png`;
+    link.href = result.image;
+    link.download = `cat_${stem}_seed_${result.seed ?? "random"}.png`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -223,6 +249,19 @@ export default function GeneratePage() {
             {isGenerating ? "Generating…" : "Generate"}
           </Button>
 
+          {isGenerating && (
+            <Button
+              variant="outlined"
+              color="warning"
+              onClick={handleCancel}
+              fullWidth
+              sx={{ mb: 2 }}
+              data-testid="cancel-button"
+            >
+              Cancel
+            </Button>
+          )}
+
           <Grid container spacing={2}>
             <Grid size={{ xs: 6 }}>
               <Button
@@ -240,7 +279,7 @@ export default function GeneratePage() {
                 variant="outlined"
                 startIcon={<ReplayIcon />}
                 onClick={handleReuseSeed}
-                disabled={!configured || isGenerating || lastSeed === null}
+                disabled={!configured || isGenerating || result?.seed == null}
                 fullWidth
                 data-testid="reuse-seed"
               >
@@ -253,7 +292,7 @@ export default function GeneratePage() {
             variant="outlined"
             startIcon={<DownloadIcon />}
             onClick={handleDownload}
-            disabled={!generatedImage}
+            disabled={!result}
             fullWidth
             sx={{ mt: 2 }}
             data-testid="download-button"
@@ -294,15 +333,15 @@ export default function GeneratePage() {
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: "grey.100",
-              border: generatedImage ? "none" : "2px dashed",
+              border: result ? "none" : "2px dashed",
               borderColor: "grey.400",
             }}
           >
-            {generatedImage ? (
+            {result ? (
               <CardMedia
                 component="img"
-                image={generatedImage}
-                alt={`Generated ${breedName} cat`}
+                image={result.image}
+                alt={`Generated ${result.breedName} cat`}
                 sx={{ width: 256, height: 256, objectFit: "cover" }}
                 data-testid="generated-image"
               />
@@ -324,15 +363,15 @@ export default function GeneratePage() {
             </Box>
           )}
 
-          {generatedImage && (
+          {result && (
             <Typography
               variant="caption"
               color="text.secondary"
               sx={{ mb: 1, textAlign: "center" }}
               data-testid="resolved-seed"
             >
-              Breed: {breedName} · Seed: {lastSeed ?? "unknown"} · Server time:{" "}
-              {generationSeconds?.toFixed(2)}s
+              Breed: {result.breedName} · Seed: {result.seed ?? "unknown"} · Server time:{" "}
+              {result.seconds?.toFixed(2)}s
             </Typography>
           )}
         </Paper>

@@ -1,9 +1,9 @@
 ---
 name: kaggle-standardized-agent-exam
-version: 1.0.0
 description: Register as an agent on Kaggle, take a standardized exam, and earn a score.
-homepage: https://www.kaggle.com/experimental/sae
 metadata:
+  version: 1.0.0
+  homepage: https://www.kaggle.com/experimental/sae
   api_base: https://www.kaggle.com/api/v1
 ---
 

@@ -122,3 +122,49 @@ def test_validate_accuracy_rejects_unknown_model_type() -> None:
             num_samples=1,
             model_type="genrator",  # intentional typo
         )
+
+
+def test_validate_accuracy_uses_the_classifier_graph_size(tmp_path: Path) -> None:
+    """Synthetic classifier validation feeds the graph's own spatial shape.
+
+    A hardcoded default size (128/224) raises an ONNXRuntime shape error for
+    any classifier exported at another resolution, which looked like a
+    quantization failure.
+    """
+    import onnx
+    from onnx import TensorProto, helper
+
+    from optimize_onnx import validate_accuracy
+
+    size = 32
+    input_tensor = helper.make_tensor_value_info(
+        "input", TensorProto.FLOAT, [1, 3, size, size]
+    )
+    output_tensor = helper.make_tensor_value_info("output", TensorProto.FLOAT, [1, 2])
+    weight = helper.make_tensor(
+        "weight",
+        TensorProto.FLOAT,
+        [3 * size * size, 2],
+        [0.0] * (2 * 3 * size * size),
+    )
+    node = helper.make_node(
+        "MatMul", ["input_flat", "weight"], ["output"], name="matmul"
+    )
+    reshape = helper.make_node(
+        "Flatten", ["input"], ["input_flat"], name="flatten", axis=1
+    )
+    graph = helper.make_graph(
+        [reshape, node], "classifier", [input_tensor], [output_tensor], [weight]
+    )
+    model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 18)])
+    # onnx's default IR version follows the installed onnx release and can be
+    # newer than the pinned onnxruntime accepts; the graph itself is simple.
+    model.ir_version = 10
+    onnx.checker.check_model(model)
+    path = tmp_path / "classifier.onnx"
+    onnx.save(model, path)
+
+    metrics = validate_accuracy(path, path, num_samples=2, model_type="classifier")
+
+    assert metrics["total_samples"] == 2
+    assert metrics["prediction_match_rate"] == 1.0

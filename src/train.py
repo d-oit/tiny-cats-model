@@ -345,6 +345,29 @@ def validate(
         log_gpu_memory(logger, prefix="After validation | ")
 
 
+def best_checkpoint_path(path: str | Path) -> Path:
+    """Return the sibling path holding the best-validation checkpoint."""
+    path = Path(path)
+    return path.parent / f"best_{path.name}"
+
+
+def resume_best_val_acc(path: str | Path) -> float | None:
+    """Best validation accuracy to resume from, or None when unknown.
+
+    The latest checkpoint only holds the last epoch's accuracy, so resuming
+    from it would treat a worse epoch as the new maximum. Prefer the separate
+    best checkpoint; fall back to the latest for runs that predate it.
+    """
+    path = Path(path)
+    best_path = best_checkpoint_path(path)
+    source = best_path if best_path.exists() else path
+    if not source.exists():
+        return None
+    checkpoint = torch.load(source, map_location="cpu", weights_only=False)
+    value = checkpoint.get("val_acc")
+    return float(value) if value is not None else None
+
+
 def save_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -373,7 +396,7 @@ def save_checkpoint(
     torch.save(checkpoint, path)
     logger.info(f"Saved checkpoint to {path} (val_acc={val_acc:.4f})")
     if is_best:
-        best_path = path.parent / f"best_{path.name}"
+        best_path = best_checkpoint_path(path)
         torch.save(checkpoint, best_path)
         logger.info(f"Saved best model to {best_path}")
 
@@ -634,8 +657,16 @@ class ClassifierTrainer:
                 onnx_path = "/outputs/cats_classifier.onnx"
                 quant_dir = "/outputs"
 
-                export_onnx(checkpoint_path=output, output_path=onnx_path)
-                logger.info(f"✅ Exported to {onnx_path}")
+                # Selection and publication use the best-validation weights,
+                # never the latest epoch's resume checkpoint.
+                best_path = best_checkpoint_path(output)
+                selected = best_path if best_path.exists() else Path(output)
+                if not best_path.exists():
+                    logger.warning(
+                        f"{best_path} missing; exporting the latest checkpoint"
+                    )
+                export_onnx(checkpoint_path=str(selected), output_path=onnx_path)
+                logger.info(f"✅ Exported {selected} to {onnx_path}")
 
                 logger.info("Quantizing ONNX model...")
                 optimize_onnx(
@@ -651,8 +682,8 @@ class ClassifierTrainer:
                 # Copy best .pt to root for easier CI download
                 import shutil
 
-                shutil.copy2(output, "/outputs/best_cats_model.pt")
-                logger.info("✅ Copied best model to /outputs/best_cats_model.pt")
+                shutil.copy2(selected, "/outputs/best_cats_model.pt")
+                logger.info(f"✅ Copied {selected} to /outputs/best_cats_model.pt")
 
             except Exception as e:
                 logger.warning(f"ONNX export/quantization failed: {e}")
@@ -896,7 +927,7 @@ def train(
     if batch_size < 32:
         logger.warning(f"Small batch size ({batch_size}) may affect training stability")
 
-    best_val_acc = 0.0
+    best_val_acc: float | None = None
     start_epoch = 1
     shutdown_requested = False
 
@@ -908,17 +939,17 @@ def train(
             model, optimizer, start_epoch = load_checkpoint(
                 output_path, model, optimizer, logger
             )
-            ckpt_data = torch.load(output_path, map_location="cpu", weights_only=False)
-            best_val_acc = float(ckpt_data.get("val_acc", 0.0))
+            best_val_acc = resume_best_val_acc(output_path)
             logger.info(
-                f"Resumed from epoch {start_epoch - 1}, best_val_acc={best_val_acc:.4f}"
+                f"Resumed from epoch {start_epoch - 1}, "
+                f"best_val_acc={best_val_acc if best_val_acc is not None else 0.0:.4f}"
             )
         except Exception as exc:
             logger.warning(
                 f"Could not resume from {output_path}: {exc}. Starting fresh."
             )
             start_epoch = 1
-            best_val_acc = 0.0
+            best_val_acc = None
 
     def signal_handler(signum: int, frame: Any) -> None:
         nonlocal shutdown_requested
@@ -978,21 +1009,21 @@ def train(
                     step=epoch,
                 )
 
-                is_best = val_acc > best_val_acc
+                is_best = best_val_acc is None or val_acc > best_val_acc
                 if is_best:
                     best_val_acc = val_acc
 
-                if epoch % 1 == 0 or is_best:
-                    save_checkpoint(
-                        model=model,
-                        optimizer=optimizer,
-                        epoch=epoch,
-                        val_acc=val_acc,
-                        path=output,
-                        logger=logger,
-                        metadata=metadata,
-                        dataset=dataset_provenance,
-                    )
+                save_checkpoint(
+                    model=model,
+                    optimizer=optimizer,
+                    epoch=epoch,
+                    val_acc=val_acc,
+                    path=output,
+                    logger=logger,
+                    is_best=is_best,
+                    metadata=metadata,
+                    dataset=dataset_provenance,
+                )
 
                 cleanup_memory()
 
@@ -1023,7 +1054,7 @@ def train(
                     model=model,
                     optimizer=optimizer,
                     epoch=epoch,
-                    val_acc=best_val_acc,
+                    val_acc=best_val_acc if best_val_acc is not None else 0.0,
                     path=output.replace(".pt", "_error.pt"),
                     logger=logger,
                     metadata=metadata,
@@ -1031,16 +1062,18 @@ def train(
                 )
                 raise TrainingError(f"Training failed at epoch {epoch}: {e}") from e
 
+        reported_best = best_val_acc if best_val_acc is not None else 0.0
         logger.info("=" * 60)
-        logger.info(f"Training complete. Best val accuracy: {best_val_acc:.4f}")
-        logger.info(f"Model saved to: {output}")
+        logger.info(f"Training complete. Best val accuracy: {reported_best:.4f}")
+        logger.info(f"Latest checkpoint: {output}")
+        logger.info(f"Best checkpoint: {best_checkpoint_path(output)}")
         log_gpu_memory(logger, "Final | ")
 
-        tracker.log_metrics({"best_val_accuracy": best_val_acc})
+        tracker.log_metrics({"best_val_accuracy": reported_best})
         tracker.log_artifact(output)
         tracker.end_run()
 
-        return best_val_acc
+        return reported_best
 
     finally:
         signal.signal(signal.SIGINT, old_handler)

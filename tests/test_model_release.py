@@ -221,6 +221,7 @@ def test_release_history_records_and_replaces_revisions(tmp_path: Path) -> None:
                 "hubPath": "cats_quantized.onnx",
                 "sha256": "1" * 64,
                 "size": 10,
+                "contractHash": "3" * 64,
             }
         },
         created_at="2026-01-01T00:00:00+00:00",
@@ -242,6 +243,7 @@ def test_release_history_records_and_replaces_revisions(tmp_path: Path) -> None:
                 "hubPath": "generator_quantized.onnx",
                 "sha256": "2" * 64,
                 "size": 20,
+                "contractHash": "4" * 64,
             }
         },
         created_at="2026-01-03T00:00:00+00:00",
@@ -267,8 +269,22 @@ def test_resolve_release_rejects_unknown_revision() -> None:
 def test_expected_models_rejects_malformed_release() -> None:
     with pytest.raises(ReleaseError, match="models"):
         expected_models({"revision": REVISION})
+    complete = {
+        "artifact": "cats_quantized.onnx",
+        "hubPath": "classifier/model_quantized.onnx",
+        "sha256": "0" * 64,
+        "size": 1,
+        "contractHash": "1" * 64,
+    }
+    with pytest.raises(ReleaseError, match="artifact name"):
+        expected_models({"models": {"classifier": {"sha256": "0" * 64, "size": 1}}})
+    with pytest.raises(ReleaseError, match="Hub path"):
+        expected_models({"models": {"classifier": {**complete, "hubPath": ""}}})
     with pytest.raises(ReleaseError, match="digest"):
-        expected_models({"models": {"classifier": {"sha256": "bad", "size": 1}}})
+        expected_models({"models": {"classifier": {**complete, "sha256": "bad"}}})
+    with pytest.raises(ReleaseError, match="digest"):
+        expected_models({"models": {"classifier": {**complete, "contractHash": None}}})
+    assert set(expected_models({"models": {"classifier": complete}})) == {"classifier"}
 
 
 def test_build_release_entry_requires_valid_models() -> None:
@@ -422,6 +438,107 @@ def test_cli_promotes_records_checks_and_rolls_back(
     )
     assert json.loads(manifest_path.read_text())["hub"]["revision"] == REVISION
     assert read_release_history(history_path) == history
+
+
+def test_check_resolves_the_active_pin_against_history(
+    artifacts: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """``--check`` must compare the pin with its recorded release, not itself."""
+    contract_path = tmp_path / "modelContract.json"
+    manifest_path = tmp_path / "modelManifest.json"
+    history_path = tmp_path / "modelReleases.json"
+    monkeypatch.setattr(generator, "CONTRACT_PATH", contract_path)
+    monkeypatch.setattr(generator, "MANIFEST_PATH", manifest_path)
+    monkeypatch.setattr(generator, "HISTORY_PATH", history_path)
+
+    package = _package_manifest(artifacts, tmp_path)
+    assert (
+        generator.main(
+            [
+                "--artifact-dir",
+                str(artifacts),
+                "--package-manifest",
+                str(package),
+                "--revision",
+                REVISION,
+                "--no-verify-hub",
+            ]
+        )
+        == 0
+    )
+    assert generator.main(["--artifact-dir", str(artifacts), "--check"]) == 0
+
+    # An unknown pin can never be certified against the history.
+    manifest = json.loads(manifest_path.read_text())
+    manifest["hub"]["revision"] = OTHER_REVISION
+    manifest_path.write_text(json.dumps(manifest))
+    assert generator.main(["--artifact-dir", str(artifacts), "--check"]) == 1
+    assert "not recorded" in capsys.readouterr().out
+
+    # A pin whose recorded release disagrees with the bundled bytes is stale.
+    manifest["hub"]["revision"] = REVISION
+    manifest["models"]["classifier"]["sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(manifest))
+    assert generator.main(["--artifact-dir", str(artifacts), "--check"]) == 1
+    assert "STALE" in capsys.readouterr().out
+
+
+def test_build_manifest_rejects_partial_or_tampered_release(
+    artifacts: Path,
+) -> None:
+    """A release record must be complete and match paths and contract hash."""
+    manifest = generator.build_manifest(
+        artifacts, REVISION, release_entry=_recorded_release(artifacts)
+    )
+    assert manifest["hub"]["revision"] == REVISION
+
+    entry = _recorded_release(artifacts)
+    del entry["models"]["generator"]
+    with pytest.raises(SystemExit, match="missing model records"):
+        generator.build_manifest(artifacts, release_entry=entry)
+
+    entry = _recorded_release(artifacts)
+    entry["models"]["classifier"]["hubPath"] = "classifier/other.onnx"
+    with pytest.raises(SystemExit, match="Hub path"):
+        generator.build_manifest(artifacts, release_entry=entry)
+
+    entry = _recorded_release(artifacts)
+    entry["models"]["generator"]["contractHash"] = "0" * 64
+    with pytest.raises(SystemExit, match="contract hash"):
+        generator.build_manifest(artifacts, release_entry=entry)
+
+
+def _recorded_release(artifacts: Path) -> dict:
+    """A complete release record matching the test artifacts."""
+    import hashlib
+
+    from model_contract import classifier_metadata, generator_metadata
+
+    def contract_hash(contract: dict) -> str:
+        return hashlib.sha256(
+            json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+
+    models = {}
+    for key, name, contract in (
+        ("classifier", "cats_quantized.onnx", classifier_metadata()),
+        ("generator", "generator_quantized.onnx", generator_metadata()),
+    ):
+        data = (artifacts / name).read_bytes()
+        models[key] = {
+            "artifact": name,
+            "hubPath": {
+                "classifier": "classifier/model_quantized.onnx",
+                "generator": "generator/model_quantized.onnx",
+            }[key],
+            "sha256": sha256_bytes(data),
+            "size": len(data),
+            "contractHash": contract_hash(contract),
+        }
+    return {"revision": REVISION, "models": models}
 
 
 def test_cli_rejects_mutable_revision_and_empty_rollback(

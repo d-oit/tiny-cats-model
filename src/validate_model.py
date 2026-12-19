@@ -534,38 +534,52 @@ def validate_onnx_export(
         model, is_generative = build_model_from_checkpoint(checkpoint)
         model.eval()
 
-        # Create dummy input at the model's own resolution
+        # Inputs follow the exported graph's contract, not positional guesses:
+        # the generator takes (noise, timestep, breed) as float32/float32/int64
+        # and the classifier takes a single image at its shipped resolution.
+        torch.manual_seed(0)
         if is_generative:
-            # DiT: needs image and breed
-            size = getattr(model, "image_size", 128)
-            dummy_input = torch.randn(1, 3, size, size)
-            dummy_breed = torch.tensor([0])
-            pytorch_output = model(dummy_input, dummy_breed)
+            size = int(getattr(model, "image_size", 128))
+            noise = torch.randn(1, 3, size, size)
+            timestep = torch.tensor([0.5])
+            breed = torch.tensor([0])
+            with torch.inference_mode():
+                pytorch_output = model(noise, timestep, breed)
         else:
-            # Classifier: just image
-            dummy_input = torch.randn(1, 3, 128, 128)
-            pytorch_output = model(dummy_input)
+            from model_contract import CLASSIFIER_IMAGE_SIZE
+
+            noise = torch.randn(1, 3, CLASSIFIER_IMAGE_SIZE, CLASSIFIER_IMAGE_SIZE)
+            with torch.inference_mode():
+                pytorch_output = model(noise)
 
         # Load ONNX model
         session = ort.InferenceSession(str(onnx_path))
 
-        # Get input name
-        input_name = session.get_inputs()[0].name
+        # Run ONNX inference with each graph input fed by its contract.
+        feeds: dict[str, Any] = {}
+        for graph_input in session.get_inputs():
+            name = graph_input.name
+            dtype = str(graph_input.type)
+            if name in {"noise", "x", "input"} and is_generative:
+                feeds[name] = noise.numpy()
+            elif name == "timestep":
+                feeds[name] = timestep.numpy().astype("float32")
+            elif name == "breed":
+                feeds[name] = breed.numpy().astype("int64")
+            elif not is_generative and "float" in dtype:
+                feeds[name] = noise.numpy()
+            else:
+                raise ValueError(
+                    f"Unexpected ONNX input {name!r} ({dtype}) for the rebuilt model"
+                )
 
-        # Run ONNX inference
-        onnx_inputs = {input_name: dummy_input.numpy()}
+        onnx_output = session.run(None, feeds)[0]
 
-        # Add breed input if needed
-        if len(session.get_inputs()) > 1:
-            breed_input_name = session.get_inputs()[1].name
-            onnx_inputs[breed_input_name] = dummy_breed.numpy()
-
-        onnx_output = session.run(None, onnx_inputs)[0]
-
-        # Compare outputs
+        # Compare outputs; cast to a native bool so the result never carries a
+        # numpy scalar (which serializes badly and compares oddly).
         pytorch_np = pytorch_output.detach().numpy()
-        max_diff = abs(pytorch_np - onnx_output).max()
-        passed = max_diff <= tolerance
+        max_diff = float(abs(pytorch_np - onnx_output).max())
+        passed = bool(max_diff <= tolerance)
 
         return ValidationResult(
             name="ONNX Output Consistency",
@@ -573,7 +587,7 @@ def validate_onnx_export(
             value=f"max_diff={max_diff:.6f}",
             threshold=f"<={tolerance}",
             message=f"ONNX output {'matches' if passed else 'differs from'} PyTorch (max diff: {max_diff:.6f})",
-            critical=passed is False,
+            critical=not passed,
         )
 
     except Exception as e:
