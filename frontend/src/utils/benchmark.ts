@@ -364,7 +364,9 @@ export async function runBenchmarkSuite(
     // The shipped classifier graph fixes both spatial axes at 224; other
     // sizes only proved that ONNXRuntime rejects them (the first warmup threw
     // and aborted the whole suite before generation ran).
-    for (const size of MODEL_CONFIGS.cats.imgDims) {
+    // imgDims is [height, width] of one square contract; iterating it would
+    // benchmark the same size twice and double-count it in pooledStats.
+    for (const size of [MODEL_CONFIGS.cats.imgDims[0]]) {
       const stats = await benchmarkClassification(classifierSession, 10, size);
       report.classification.push({
         modelType: "cats",
