@@ -240,6 +240,13 @@ jobs:
         env:
           CI: "true"
 
+      # The benchmark spec self-skips where ONNX Runtime Web cannot start; in
+      # this job the runtime works, so it runs for real.
+      - name: Run benchmark tests
+        run: npx playwright test tests/e2e/benchmark.spec.ts --project=chromium --retries=0
+        env:
+          CI: "true"
+
       - name: Upload Playwright diagnostics
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: failure()
