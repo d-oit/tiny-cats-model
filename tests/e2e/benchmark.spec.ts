@@ -1,13 +1,22 @@
 import { test, expect } from '@playwright/test';
+import { probeInferenceRuntime } from './fixtures';
 
 /**
  * Comprehensive E2E tests for the Benchmark Page
  * Tests metrics display, benchmark execution, results tables, and export functionality
  */
 test.describe('Benchmark Page', () => {
+  // Probed once per worker. When ONNX Runtime Web cannot start (some sandboxes
+  // close the WASM session on the first inference, hanging the page), every
+  // test that clicks Run Benchmark would wait out its timeout. Skipping the
+  // spec in seconds keeps local runs usable; CI's Browser E2E job runs it all.
+  let runtimeAvailable: boolean | undefined;
+
   test.beforeEach(async ({ page }) => {
     // HashRouter uses hash-based navigation
     await page.goto('/#/benchmark');
+    runtimeAvailable ??= await probeInferenceRuntime(page);
+    test.skip(!runtimeAvailable, 'ONNX Runtime Web cannot start in this environment');
   });
 
   // ==================== Page Load Tests ====================
@@ -132,7 +141,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete (may take up to 60 seconds)
-    await expect(runButton).toContainText('Run Benchmark', { timeout: 120000 });
+    await expect(runButton).toContainText('Run Benchmark', { timeout: 20000 });
     await expect(runButton).toBeEnabled();
   });
 
@@ -141,7 +150,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Progress indicator should be hidden
     await expect(page.locator('.MuiLinearProgress-root')).not.toBeVisible();
@@ -154,7 +163,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show timing results
     await expect(page.locator('text=ms')).toBeVisible();
@@ -165,7 +174,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show latency metrics
     await expect(page.locator('text=Latency')).toBeVisible();
@@ -179,7 +188,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show statistical metrics
     await expect(page.locator('text=Mean')).toBeVisible();
@@ -191,7 +200,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show min/max metrics
     await expect(page.locator('text=Min')).toBeVisible();
@@ -203,7 +212,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show average
     await expect(page.locator('text=Average')).toBeVisible();
@@ -216,7 +225,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show classification results
     await expect(page.locator('text=Classification Latency')).toBeVisible();
@@ -227,7 +236,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // The classifier graph is fixed at 224x224; other sizes only aborted the
     // suite, so exactly the shipped contract is reported.
@@ -242,7 +251,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show generation results
     await expect(page.locator('text=Generation Latency')).toBeVisible();
@@ -253,7 +262,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show steps column
     await expect(page.locator('text=Steps')).toBeVisible();
@@ -266,7 +275,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show status chips
     const statusChips = page.locator('[role="chip"], .MuiChip-root');
@@ -280,7 +289,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show system info
     await expect(page.locator('text=System Information')).toBeVisible();
@@ -291,7 +300,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show CPU cores
     await expect(page.locator('text=CPU Cores')).toBeVisible();
@@ -302,7 +311,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show browser info
     await expect(page.locator('text=Browser')).toBeVisible();
@@ -313,7 +322,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show timestamp
     await expect(page.locator('text=Timestamp')).toBeVisible();
@@ -326,7 +335,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show GOAP goal
     await expect(page.locator('text=GOAP Goal')).toBeVisible();
@@ -338,7 +347,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show pass or fail status
     const passed = await page.locator('text=Passed').isVisible();
@@ -351,7 +360,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show goal comparison
     await expect(page.locator('text=GOAP Success Metric Comparison')).toBeVisible();
@@ -364,7 +373,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show summary
     await expect(page.locator('text=Summary')).toBeVisible();
@@ -375,7 +384,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show classification performance
     await expect(page.locator('text=Classification Performance')).toBeVisible();
@@ -386,7 +395,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show generation performance
     await expect(page.locator('text=Generation Performance')).toBeVisible();
@@ -399,7 +408,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show recommendations
     await expect(page.locator('text=Performance Recommendations')).toBeVisible();
@@ -410,7 +419,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show info icon
     await expect(page.locator('[data-testid="InfoIcon"]')).toBeVisible();
@@ -423,7 +432,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show fastest configurations
     await expect(page.locator('text=Fastest Configurations')).toBeVisible();
@@ -434,7 +443,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show rank column
     await expect(page.locator('text=Rank')).toBeVisible();
@@ -449,7 +458,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should have export button
     await expect(page.locator('button:has-text("Download Report")')).toBeVisible();
@@ -460,7 +469,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Download report
     const downloadButton = page.locator('button:has-text("Download Report")');
@@ -479,7 +488,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should have re-run button
     await expect(page.locator('button:has-text("Re-run")')).toBeVisible();
@@ -490,7 +499,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Click re-run
     const rerunButton = page.locator('button:has-text("Re-run")');
@@ -531,7 +540,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Tables should have proper structure
     const tables = page.locator('table');
@@ -545,7 +554,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show paper/card elements
     const papers = page.locator('.MuiPaper-root');
@@ -557,7 +566,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show grid layout
     const grids = page.locator('.MuiGrid-root, .MuiGrid2-root');
@@ -571,7 +580,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show FPS or frames per second metrics
     const fpsVisible = await page.locator('text=/FPS|fps|Frames/i').isVisible().catch(() => false);
@@ -586,7 +595,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show inference rate (inferences per second)
     const rateVisible = await page.locator('text=/inferences?\\/s|rate/i').isVisible().catch(() => false);
@@ -600,7 +609,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show memory usage
     const memoryVisible = await page.locator('text=/memory|Memory|MB|RAM/i').isVisible().catch(() => false);
@@ -612,7 +621,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show peak memory
     const peakVisible = await page.locator('text=/peak|Peak/i').isVisible().catch(() => false);
@@ -624,7 +633,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show memory for both classifier and generator
     const classifierMemory = await page.locator('text=/Classifier.*memory|memory.*Classifier/i').isVisible().catch(() => false);
@@ -675,7 +684,7 @@ test.describe('Benchmark Page', () => {
 
     // First run
     await runButton.click();
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Get first run results
     const firstRunText = await page.locator('text=Summary').textContent();
@@ -683,7 +692,7 @@ test.describe('Benchmark Page', () => {
     // Second run
     const rerunButton = page.locator('button:has-text("Re-run")');
     await rerunButton.click();
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Get second run results
     const secondRunText = await page.locator('text=Summary').textContent();
@@ -699,7 +708,7 @@ test.describe('Benchmark Page', () => {
     // Run benchmark multiple times
     for (let i = 0; i < 3; i++) {
       await runButton.click();
-      await expect(runButton).toBeEnabled({ timeout: 120000 });
+      await expect(runButton).toBeEnabled({ timeout: 20000 });
 
       // Brief pause between runs
       if (i < 2) {
@@ -717,12 +726,12 @@ test.describe('Benchmark Page', () => {
 
     // First run
     await runButton.click();
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Second run
     const rerunButton = page.locator('button:has-text("Re-run")');
     await rerunButton.click();
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show results from latest run
     await expect(page.locator('text=Classification Latency')).toBeVisible();
@@ -785,7 +794,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show system info
     await expect(page.locator('text=System Information')).toBeVisible();
@@ -804,7 +813,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Latency values should be positive numbers
     const latencyText = await page.locator('text=/\\d+\\.?\\d*\\s*ms/').textContent();
@@ -823,7 +832,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show P50, P95, P99 percentiles
     const p50Visible = await page.locator('text=/P50|p50|50th/i').isVisible().catch(() => false);
@@ -839,7 +848,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Should show statistical metrics
     const meanVisible = await page.locator('text=/Mean|mean|Average/i').isVisible().catch(() => false);
@@ -855,7 +864,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Download report
     const downloadButton = page.locator('button:has-text("Download Report")');
@@ -873,7 +882,7 @@ test.describe('Benchmark Page', () => {
     await runButton.click();
 
     // Wait for benchmark to complete
-    await expect(runButton).toBeEnabled({ timeout: 120000 });
+    await expect(runButton).toBeEnabled({ timeout: 20000 });
 
     // Download and verify content
     const downloadButton = page.locator('button:has-text("Download Report")');
@@ -891,8 +900,14 @@ test.describe('Benchmark Page', () => {
     const runButton = page.locator('button:has-text("Run Benchmark")');
     await runButton.click();
 
-    // Wait for potential failure or completion
-    await page.waitForTimeout(60000);
+    // Wait for completion or an error, whichever comes first, instead of a
+    // fixed minute that also swallows any hang.
+    const done = page
+      .locator('button:has-text("Run Benchmark"):not([disabled]), .MuiAlert-error')
+      .first()
+      .waitFor({ timeout: 25000 })
+      .catch(() => undefined);
+    await done;
 
     // Should either complete or show error with recovery option
     const completed = await runButton.isEnabled();
@@ -905,8 +920,12 @@ test.describe('Benchmark Page', () => {
     const runButton = page.locator('button:has-text("Run Benchmark")');
     await runButton.click();
 
-    // Wait for potential failure
-    await page.waitForTimeout(30000);
+    // Wait for completion or failure instead of a fixed half minute.
+    await page
+      .locator('button:has-text("Run Benchmark"):not([disabled]), .MuiAlert-error')
+      .first()
+      .waitFor({ timeout: 25000 })
+      .catch(() => undefined);
 
     // Look for retry option
     const retryButton = page.locator('button:has-text("Re-run"), button:has-text("Retry")');
@@ -914,7 +933,7 @@ test.describe('Benchmark Page', () => {
 
     if (retryVisible) {
       await retryButton.click();
-      await page.waitForTimeout(10000);
+      await expect(runButton).toBeEnabled({ timeout: 20000 });
     }
 
     // Should be functional
