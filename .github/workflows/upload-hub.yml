@@ -100,81 +100,119 @@ jobs:
           modal volume get dit-outputs artifacts/generator/model.pt \
             ./model.pt || echo "No generator checkpoint found"
 
-      - name: Quantize models
+      - name: Resolve selected artifacts
+        id: selection
         run: |
-          python -c "
-          import os
-          sys.path.insert(0, 'src')
+          python scripts/upload_hub_selection.py resolve \
+            --model-type "${{ inputs.model_type }}"
 
-          # Quantize classifier
-          if os.path.exists('cats_classifier.onnx'):
-              print('Quantizing classifier...')
-              from optimize_onnx import quantize_onnx_model
-              quantize_onnx_model('cats_classifier.onnx', 'cats_quantized.onnx')
-
-          # Quantize generator
-          if os.path.exists('generator.onnx'):
-              print('Quantizing generator...')
-              from optimize_onnx import quantize_onnx_model
-              quantize_onnx_model('generator.onnx', 'generator_quantized.onnx')
-          " || echo "Quantization optional, continuing..."
+      - name: Quantize selected models
+        run: |
+          set -euo pipefail
+          # Every selected ONNX graph must produce its quantized sibling; a
+          # failure here fails the job instead of publishing a partial release.
+          if [ "${{ steps.selection.outputs.classifier }}" = "1" ]; then
+            echo "Quantizing classifier..."
+            python src/optimize_onnx.py \
+              --model "${{ steps.selection.outputs.classifier_onnx }}" \
+              --output-dir . \
+              --method dynamic \
+              --model-type classifier
+          fi
+          if [ "${{ steps.selection.outputs.generator }}" = "1" ]; then
+            echo "Quantizing generator..."
+            python src/optimize_onnx.py \
+              --model "${{ steps.selection.outputs.generator_onnx }}" \
+              --output-dir . \
+              --method dynamic \
+              --model-type generator
+          fi
+          python scripts/upload_hub_selection.py verify \
+            --model-type "${{ inputs.model_type }}"
 
       - name: Upload to HuggingFace Hub
+        id: upload
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
-          python src/upload_to_huggingface.py \
-            --classifier best_cats_model.pt \
-            --generator model.pt \
-            --onnx-classifier cats_classifier.onnx \
-            --onnx-generator generator.onnx \
-            --quantized-classifier cats_quantized.onnx \
-            --quantized-generator generator_quantized.onnx \
-            --evaluation-report evaluation_report.json \
-            --repo-id d4oit/tiny-cats-model \
-            --commit-message "${{ inputs.commit_message }}" || \
-          python - <<'EOF'
-          from huggingface_hub import HfApi
+          set -euo pipefail
+          args=(
+            --repo-id d4oit/tiny-cats-model
+            --commit-message "${{ inputs.commit_message }}"
+            --evaluation-report evaluation_report.json
+          )
+          if [ "${{ steps.selection.outputs.classifier }}" = "1" ]; then
+            args+=(
+              --classifier "${{ steps.selection.outputs.classifier_checkpoint }}"
+              --onnx-classifier "${{ steps.selection.outputs.classifier_onnx }}"
+              --quantized-classifier "${{ steps.selection.outputs.classifier_quantized }}"
+            )
+          fi
+          if [ "${{ steps.selection.outputs.generator }}" = "1" ]; then
+            args+=(
+              --generator "${{ steps.selection.outputs.generator_checkpoint }}"
+              --onnx-generator "${{ steps.selection.outputs.generator_onnx }}"
+              --quantized-generator "${{ steps.selection.outputs.generator_quantized }}"
+            )
+          fi
+          python src/upload_to_huggingface.py "${args[@]}"
+
+      - name: Verify upload at the immutable revision
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          REVISION: ${{ steps.upload.outputs.revision }}
+          CLASSIFIER: ${{ steps.selection.outputs.classifier }}
+          GENERATOR: ${{ steps.selection.outputs.generator }}
+        run: |
+          set -euo pipefail
+          # Compare the published bytes of this run's files at the revision it
+          # returned; listing the repository proves nothing about this upload.
+          if [ -z "$REVISION" ]; then
+            echo "::error::Upload returned no immutable revision to verify"
+            exit 1
+          fi
+          python - <<'PY'
+          import hashlib
           import os
+          from huggingface_hub import hf_hub_download
 
-          api = HfApi()
           repo_id = "d4oit/tiny-cats-model"
+          revision = os.environ["REVISION"]
+          pairs = []
+          if os.environ["CLASSIFIER"] == "1":
+              pairs += [
+                  ("cats_classifier.onnx", "classifier/model.onnx"),
+                  ("cats_quantized.onnx", "classifier/model_quantized.onnx"),
+                  ("best_cats_model.pt", "classifier/model.pt"),
+              ]
+          if os.environ["GENERATOR"] == "1":
+              pairs += [
+                  ("generator.onnx", "generator/model.onnx"),
+                  ("generator_quantized.onnx", "generator/model_quantized.onnx"),
+                  ("model.pt", "generator/model.pt"),
+              ]
 
-          # local path -> remote path in the HF repo
-          files = {
-              "cats_classifier.onnx": "classifier/model.onnx",
-              "cats_quantized.onnx": "classifier/model_quantized.onnx",
-              "best_cats_model.pt": "classifier/model.pt",
-              "generator.onnx": "generator/model.onnx",
-              "generator_quantized.onnx": "generator/model_quantized.onnx",
-              "model.pt": "generator/model.pt",
-          }
-          uploaded = 0
-          for local, remote in files.items():
-              if os.path.exists(local):
-                  print(f"Uploading {local} -> {remote}")
-                  api.upload_file(
-                      path_or_fileobj=local, path_in_repo=remote, repo_id=repo_id
+          def sha256(path):
+              digest = hashlib.sha256()
+              with open(path, "rb") as handle:
+                  for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          for local, remote in pairs:
+              published = hf_hub_download(
+                  repo_id=repo_id,
+                  filename=remote,
+                  repo_type="model",
+                  revision=revision,
+                  token=os.environ["HF_TOKEN"],
+              )
+              local_digest = sha256(local)
+              published_digest = sha256(published)
+              if local_digest != published_digest:
+                  raise SystemExit(
+                      f"::error::{remote} differs at {revision}: "
+                      f"local={local_digest} published={published_digest}"
                   )
-                  uploaded += 1
-          print(f"Upload complete! ({uploaded} files)")
-          if uploaded == 0:
-              raise SystemExit(1)
-          EOF
-
-      - name: Verify upload
-        env:
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        run: |
-          python -c "
-          from huggingface_hub import HfApi
-          api = HfApi()
-
-          # Check repo exists and has files
-          files = api.list_repo_files('d4oit/tiny-cats-model')
-          print(f'Repository has {len(files)} files:')
-          for f in files[:10]:
-              print(f'  - {f}')
-          if len(files) > 10:
-              print(f'  ... and {len(files) - 10} more')
-          "
+              print(f"verified {remote} at {revision}: {published_digest}")
+          PY

@@ -80,6 +80,7 @@ def check_generated(
     manifest_path: Path | None = None,
     contract_path: Path | None = None,
     revision: str | None = None,
+    history_path: Path | None = None,
 ) -> int:
     """Verify committed generated metadata still matches the artifacts."""
     manifest_path = manifest_path or MANIFEST_PATH
@@ -112,13 +113,25 @@ def check_generated(
         )
         return 1
     revision = current_revision if revision is None else revision
+    release_entry = None
+    if revision:
+        # A pinned manifest is only trustworthy if its pin matches the recorded
+        # release: otherwise the check would certify the manifest against
+        # itself and never notice a tampered or partial pin.
+        history_path = history_path or HISTORY_PATH
+        try:
+            history = read_release_history(history_path)
+            release_entry = resolve_release(history, revision)
+        except ReleaseError as error:
+            print(
+                f"STALE: cannot resolve pinned revision against {history_path}: {error}"
+            )
+            return 1
     try:
         rebuilt = build_manifest(
             artifact_dir,
             revision,
-            release_entry={"revision": revision, "models": current["models"]}
-            if revision
-            else None,
+            release_entry=release_entry,
             base_url=str(current.get("hub", {}).get("baseUrl", HUB_BASE_URL)),
             repo_id=str(current.get("hub", {}).get("repoId", HUB_REPO_ID)),
         )
@@ -199,7 +212,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.check:
-        return check_generated(args.artifact_dir, revision=args.revision)
+        return check_generated(
+            args.artifact_dir, revision=args.revision, history_path=args.history
+        )
     if args.rollback and args.revision:
         raise SystemExit(
             "--rollback re-pins a recorded revision; do not pass --revision"

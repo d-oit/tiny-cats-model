@@ -29,7 +29,7 @@ import json
 import os
 import re
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -326,7 +326,13 @@ def immutable_commit_sha(result: Any) -> str:
 
 
 def expected_models(entry: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    """Return ``modelKey -> {sha256, size}`` from a release record."""
+    """Return ``modelKey -> identity`` from a release record.
+
+    Each record must carry everything needed to identify the published bytes:
+    the bundled artifact name, the Hub path, the SHA-256, the size and the
+    contract hash. A record missing one of them could silently accept
+    whatever bundle happens to be on disk, so it is rejected here.
+    """
     models = entry.get("models")
     if not isinstance(models, Mapping):
         raise ReleaseError("Release record has no 'models' mapping")
@@ -334,10 +340,43 @@ def expected_models(entry: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     for key, record in models.items():
         if not isinstance(record, Mapping):
             raise ReleaseError(f"Release model {key!r} is not an object")
+        label = f"Release model {key}"
+        artifact = record.get("artifact")
+        hub_path = record.get("hubPath")
+        if not isinstance(artifact, str) or not artifact:
+            raise ReleaseError(f"{label} has no artifact name: {artifact!r}")
+        if not isinstance(hub_path, str) or not hub_path:
+            raise ReleaseError(f"{label} has no Hub path: {hub_path!r}")
         expected[str(key)] = {
-            "sha256": _require_digest(record.get("sha256"), f"Release model {key}"),
-            "size": _require_size(record.get("size"), f"Release model {key}"),
+            "artifact": artifact,
+            "hubPath": hub_path,
+            "sha256": _require_digest(record.get("sha256"), label),
+            "size": _require_size(record.get("size"), label),
+            "contractHash": _require_digest(record.get("contractHash"), label),
         }
+    return expected
+
+
+def require_complete_release(
+    entry: Mapping[str, Any], required: Iterable[str]
+) -> dict[str, Mapping[str, Any]]:
+    """Return the release's models after requiring every expected key.
+
+    Raises:
+        ReleaseError: when the release omits any key in ``required``, so a
+            partial history record can never be treated as authoritative.
+    """
+    expected = expected_models(entry)
+    missing = sorted(set(required) - set(expected))
+    if missing:
+        raise ReleaseError(
+            f"Release {entry.get('revision')!r} is missing model records: {missing}"
+        )
+    extra = sorted(set(expected) - set(required))
+    if extra:
+        raise ReleaseError(
+            f"Release {entry.get('revision')!r} has unknown model records: {extra}"
+        )
     return expected
 
 

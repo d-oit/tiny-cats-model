@@ -23,8 +23,29 @@ from eval import (
     _per_class_prf,
     _roc_auc,
     _threshold_sweep,
+    compare_reports,
     evaluate,
 )
+
+
+def _report(tmp_path: Path, name: str, **overrides: object) -> Path:
+    """A saved classifier report with overridable provenance and metrics."""
+    report = {
+        "dataset_hash": "dataset-a",
+        "split_hash": "split-a",
+        "split_source": "val_dir",
+        "labels": ["cat", "not_cat"],
+        "accuracy": 0.80,
+        "macro_f1": 0.81,
+        "weighted_f1": 0.80,
+        "roc_auc": 0.85,
+        "average_precision": 0.86,
+        "recall": {"cat": 0.9, "not_cat": 0.5},
+    }
+    report.update(overrides)
+    path = tmp_path / name
+    path.write_text(json.dumps(report))
+    return path
 
 
 def test_confusion_stats_counts_correctly() -> None:
@@ -141,6 +162,67 @@ def test_average_precision_hand_case() -> None:
 def test_average_precision_no_positives_returns_none() -> None:
     """AP is undefined without positives."""
     assert _average_precision([0, 0], [0.4, 0.6]) is None
+
+
+def test_average_precision_is_independent_of_tie_order() -> None:
+    """Tied scores are one threshold, so file order cannot change AP.
+
+    With scores [0.5, 0.5] the positive/negative pair is tied: precision at
+    that threshold is 1/2 regardless of which file came first. The previous
+    per-sample accumulation gave 1.0 for [1, 0] and 0.5 for [0, 1].
+    """
+    assert _average_precision([1, 0], [0.5, 0.5]) == pytest.approx(0.5)
+    assert _average_precision([0, 1], [0.5, 0.5]) == pytest.approx(0.5)
+
+    # A larger tied block: 2 positives among 4 at 0.7, then a 0.9 positive.
+    ap = _average_precision([1, 1, 0, 0, 1], [0.7, 0.7, 0.7, 0.7, 0.9])
+    # 0.9: precision 1, recall 1/3; 0.7: precision 3/5, recall 2/3.
+    assert ap == pytest.approx(1 / 3 + (3 / 5) * (2 / 3))
+    permuted = _average_precision([0, 1, 0, 1, 1], [0.7, 0.7, 0.7, 0.7, 0.9])
+    assert permuted == pytest.approx(ap)
+
+
+def test_compare_reports_reports_metric_deltas(tmp_path: Path) -> None:
+    """A same-split retrain shows its delta, e.g. +0.03 macro F1."""
+    baseline = _report(tmp_path, "baseline.json")
+    candidate = _report(
+        tmp_path,
+        "candidate.json",
+        macro_f1=0.84,
+        accuracy=0.83,
+        recall={"cat": 0.95, "not_cat": 0.5},
+    )
+
+    comparison = compare_reports(baseline, candidate)
+
+    assert comparison["metrics"]["macro_f1"]["delta"] == pytest.approx(0.03)
+    assert comparison["metrics"]["accuracy"]["delta"] == pytest.approx(0.03)
+    assert comparison["per_class_recall"]["cat"]["delta"] == pytest.approx(0.05)
+    assert comparison["split_source"] == "val_dir"
+
+
+def test_compare_reports_refuses_different_splits(tmp_path: Path) -> None:
+    """Changing only validation -> test must block the comparison."""
+    baseline = _report(tmp_path, "baseline.json")
+    candidate = _report(tmp_path, "candidate.json", split_source="test_dir")
+
+    with pytest.raises(ValueError, match="split source differs"):
+        compare_reports(baseline, candidate)
+
+
+def test_compare_reports_refuses_unverifiable_pairs(tmp_path: Path) -> None:
+    """Untracked test directories carry no hashes, so nothing can be compared."""
+    baseline = _report(tmp_path, "baseline.json")
+    untracked = _report(tmp_path, "untracked.json", dataset_hash=None, split_hash=None)
+
+    with pytest.raises(ValueError, match="dataset_hash is missing"):
+        compare_reports(baseline, untracked)
+    with pytest.raises(ValueError, match="dataset_hash differs"):
+        compare_reports(baseline, _report(tmp_path, "other.json", dataset_hash="b"))
+    with pytest.raises(ValueError, match="label order differs"):
+        compare_reports(
+            baseline, _report(tmp_path, "relabeled.json", labels=["not_cat", "cat"])
+        )
 
 
 def test_threshold_sweep_prefers_f1_optimal_point() -> None:

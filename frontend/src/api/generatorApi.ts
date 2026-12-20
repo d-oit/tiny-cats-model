@@ -29,7 +29,13 @@ export type GeneratorErrorKind =
   | "unavailable"
   | "invalid"
   | "network"
+  | "aborted"
   | "unknown";
+
+/** True when a fetch rejection came from aborting the request. */
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError";
+}
 
 export class GeneratorApiError extends Error {
   readonly kind: GeneratorErrorKind;
@@ -57,7 +63,8 @@ function parseSeedHeader(raw: string | null): number {
 export async function generateRemoteImage(
   apiUrl: string,
   options: RemoteGenerationOptions,
-  token: string
+  token: string,
+  signal?: AbortSignal
 ): Promise<RemoteGenerationResult> {
   const base = apiUrl.replace(/\/+$/, "");
 
@@ -73,8 +80,13 @@ export async function generateRemoteImage(
         breed_index: options.breedIndex,
         seed: options.seed,
       }),
+      signal,
     });
   } catch (error) {
+    if (isAbortError(error)) {
+      // Cancellation is the user's own action, not a failure to surface.
+      throw new GeneratorApiError("aborted", "Generation cancelled.");
+    }
     if (error instanceof TypeError) {
       throw new GeneratorApiError(
         "network",

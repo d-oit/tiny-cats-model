@@ -7,6 +7,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -38,6 +39,16 @@ def parse_args() -> argparse.Namespace:
         "--report", default="artifacts/evaluation/evaluation_report.json"
     )
     parser.add_argument("--max-failures", type=int, default=0)
+    parser.add_argument(
+        "--compare",
+        nargs=2,
+        metavar=("BASELINE", "CANDIDATE"),
+        default=None,
+        help=(
+            "Compare two saved classifier reports instead of evaluating; "
+            "refuses pairs from different datasets, splits or label orders"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -114,20 +125,32 @@ def _roc_auc(y_true: list[int], scores: list[float]) -> float | None:
 def _average_precision(y_true: list[int], scores: list[float]) -> float | None:
     """Binary average precision (step-wise PR-AUC over sorted thresholds).
 
-    AP = mean of precision@k at each positive, sorted by descending score.
+    AP = sum of precision at each threshold times the recall gained there,
+    over the unique scores in descending order. Tied scores are one
+    threshold: their positives are counted together, so the result never
+    depends on the file order that produced the ties.
     Returns None when no positives are present (AP is undefined).
     """
-    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
     n_pos = sum(y_true)
     if n_pos == 0:
         return None
-    tp = 0
+    order = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
     ap = 0.0
-    for rank, idx in enumerate(order, start=1):
-        tp += y_true[idx]
-        if y_true[idx] == 1:
-            ap += tp / rank
-    return ap / n_pos
+    tp = 0
+    fp = 0
+    i = 0
+    while i < len(order):
+        j = i
+        while j + 1 < len(order) and scores[order[j + 1]] == scores[order[i]]:
+            j += 1
+        group_pos = sum(y_true[idx] for idx in order[i : j + 1])
+        tp += group_pos
+        fp += (j - i + 1) - group_pos
+        precision = tp / (tp + fp)
+        # Recall rises by group_pos / n_pos at this threshold.
+        ap += precision * (group_pos / n_pos)
+        i = j + 1
+    return ap
 
 
 def _threshold_sweep(
@@ -357,8 +380,109 @@ def evaluate(
     }
 
 
+def compare_reports(baseline: str | Path, candidate: str | Path) -> dict[str, Any]:
+    """Compare two saved classifier evaluation reports.
+
+    The comparison is only meaningful when both reports describe the same
+    held-out data and label order, so mismatched (or unverifiable) pairs are
+    refused instead of producing a misleading delta.
+
+    Returns:
+        Dict with the normalized metric deltas and the shared provenance.
+
+    Raises:
+        ValueError: when the reports cannot be compared.
+    """
+    baseline_path = Path(baseline)
+    candidate_path = Path(candidate)
+    try:
+        left = json.loads(baseline_path.read_text())
+        right = json.loads(candidate_path.read_text())
+    except (OSError, json.JSONDecodeError) as error:
+        raise ValueError(f"Cannot read evaluation reports: {error}") from error
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        raise ValueError("Evaluation reports must be JSON objects")
+
+    for field_name in ("dataset_hash", "split_hash"):
+        left_value = left.get(field_name)
+        right_value = right.get(field_name)
+        if left_value is None or right_value is None:
+            raise ValueError(
+                f"Cannot compare: {field_name} is missing from one of the reports"
+            )
+        if left_value != right_value:
+            raise ValueError(
+                f"Cannot compare: {field_name} differs ({left_value} != {right_value})"
+            )
+    left_source = left.get("split_source")
+    right_source = right.get("split_source")
+    if left_source != right_source:
+        raise ValueError(
+            f"Cannot compare: split source differs ({left_source!r} != {right_source!r})"
+        )
+    left_labels = left.get("labels") or left.get("class_names")
+    right_labels = right.get("labels") or right.get("class_names")
+    if not left_labels or left_labels != right_labels:
+        raise ValueError(
+            f"Cannot compare: label order differs ({left_labels!r} != {right_labels!r})"
+        )
+
+    def delta(field_name: str) -> float | None:
+        left_value = left.get(field_name)
+        right_value = right.get(field_name)
+        if left_value is None or right_value is None:
+            return None
+        return float(right_value) - float(left_value)
+
+    metrics = ["accuracy", "macro_f1", "weighted_f1", "roc_auc", "average_precision"]
+    comparison: dict[str, Any] = {
+        "baseline": str(baseline_path),
+        "candidate": str(candidate_path),
+        "dataset_hash": left.get("dataset_hash"),
+        "split_hash": left.get("split_hash"),
+        "split_source": left_source,
+        "labels": left_labels,
+        "metrics": {
+            name: {
+                "baseline": left.get(name),
+                "candidate": right.get(name),
+                "delta": delta(name),
+            }
+            for name in metrics
+        },
+        "per_class_recall": {
+            label: {
+                "baseline": (left.get("recall") or {}).get(label),
+                "candidate": (right.get("recall") or {}).get(label),
+                "delta": (
+                    float((right.get("recall") or {})[label])
+                    - float((left.get("recall") or {})[label])
+                    if label in (left.get("recall") or {})
+                    and label in (right.get("recall") or {})
+                    else None
+                ),
+            }
+            for label in left_labels
+        },
+    }
+    return comparison
+
+
 def main() -> None:
     args = parse_args()
+    if args.compare:
+        try:
+            comparison = compare_reports(*args.compare)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        for name, values in comparison["metrics"].items():
+            if values["delta"] is None:
+                continue
+            print(
+                f"{name}: {values['baseline']:.4f} -> {values['candidate']:.4f} "
+                f"({values['delta']:+.4f})"
+            )
+        return
     evaluate(
         data_dir=args.data_dir,
         checkpoint=args.checkpoint,

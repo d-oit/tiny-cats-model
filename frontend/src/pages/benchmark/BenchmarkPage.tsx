@@ -28,6 +28,7 @@ import InfoIcon from "@mui/icons-material/Info";
 import {
   runBenchmarkSuite,
   formatLatency,
+  LEGACY_GENERATOR_LABEL,
   getPerformanceRecommendation,
   exportReportToMarkdown,
   type BenchmarkReport,
@@ -122,6 +123,7 @@ export default function BenchmarkPage() {
         >
           Benchmark classification and generation inference latency in your browser.
           Results are compared against GOAP success metrics (&lt;2s for full generation).
+          Generation here runs the {LEGACY_GENERATOR_LABEL}.
         </Typography>
 
         <Box sx={{ mt: 3, mb: 3, display: "flex", gap: 2, alignItems: "center" }}>
@@ -220,7 +222,7 @@ export default function BenchmarkPage() {
               Classification Latency
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ mb: 2, display: "block" }}>
-              Measured across different image sizes (10 runs each)
+              Measured at the shipped classifier resolution (10 runs each)
             </Typography>
             <TableContainer>
               <Table size="small">
@@ -253,6 +255,9 @@ export default function BenchmarkPage() {
           <Paper elevation={3} sx={{ p: 3 }}>
             <Typography variant="h6" gutterBottom>
               Generation Latency
+            </Typography>
+            <Typography variant="caption" color="text.secondary" sx={{ mb: 1, display: "block" }}>
+              {LEGACY_GENERATOR_LABEL}
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ mb: 2, display: "block" }}>
               Full generation time for different sampling steps and CFG scales (3 runs each)
@@ -313,7 +318,7 @@ export default function BenchmarkPage() {
                       {formatLatency(report.summary.classificationLatency.mean)}
                     </Typography>
                     <Typography variant="caption" color="text.secondary">
-                      Mean latency across all image sizes
+                      Mean latency across all measured classifier runs
                     </Typography>
                   </CardContent>
                 </Card>
@@ -457,9 +462,10 @@ export default function BenchmarkPage() {
             <Typography variant="body2" color="text.secondary" sx={{ mb: 3 }}>
               Click "Run Benchmark" to measure inference latency for classification and generation.
               The benchmark will test multiple configurations and compare results against GOAP success metrics.
+              Generation measures the {LEGACY_GENERATOR_LABEL}.
             </Typography>
             <Box sx={{ display: "flex", gap: 2, flexWrap: "wrap", justifyContent: "center" }}>
-              <Chip label="Classification: 128x128, 224x224, 256x256" variant="outlined" />
+              <Chip label="Classification: shipped 224x224 contract" variant="outlined" />
               <Chip label="Generation: 10, 25, 50, 100 steps" variant="outlined" />
               <Chip label="CFG: 1.0, 1.5, 2.0, 3.0" variant="outlined" />
             </Box>

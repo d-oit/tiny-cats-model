@@ -16,6 +16,8 @@ export interface BenchmarkStats {
   p95: number;
   p99: number;
   samples: number;
+  /** Raw measurements, so aggregate percentiles never re-percentile means. */
+  latencies?: number[];
 }
 
 /**
@@ -103,7 +105,20 @@ export function calculateStats(latencies: number[]): BenchmarkStats {
     p95: percentile(95),
     p99: percentile(99),
     samples: n,
+    latencies: sorted,
   };
+}
+
+/**
+ * Pool raw measurements across results instead of expanding their means.
+ *
+ * Averaging per-configuration means and then taking a percentile of those
+ * means reports the percentile of an average, not of the observed latencies.
+ */
+export function pooledStats(
+  results: Array<{ stats: BenchmarkStats }>
+): BenchmarkStats {
+  return calculateStats(results.flatMap((result) => result.stats.latencies ?? []));
 }
 
 /**
@@ -167,7 +182,7 @@ export async function benchmarkClassification(
 export async function benchmarkGenerationStep(
   session: ort.InferenceSession,
   numRuns: number = 5,
-  imageSize: number = 128
+  imageSize: number = GENERATOR_CONFIG.imgDims[0]
 ): Promise<BenchmarkStats> {
   const latencies: number[] = [];
   const inputSize = 3 * imageSize * imageSize;
@@ -217,7 +232,7 @@ export async function benchmarkFullGeneration(
   steps: number,
   cfgScale: number,
   breedIndex: number,
-  imageSize: number = 128
+  imageSize: number = GENERATOR_CONFIG.imgDims[0]
 ): Promise<{ stepStats: BenchmarkStats; totalStats: BenchmarkStats }> {
   const stepLatencies: number[] = [];
   const totalLatencies: number[] = [];
@@ -346,8 +361,12 @@ export async function runBenchmarkSuite(
     const classifierSession = await loadModelForBenchmark(MODEL_CONFIGS.cats.asset);
     progress("Benchmarking classification inference...");
 
-    const imageSizes = [128, 224, 256];
-    for (const size of imageSizes) {
+    // The shipped classifier graph fixes both spatial axes at 224; other
+    // sizes only proved that ONNXRuntime rejects them (the first warmup threw
+    // and aborted the whole suite before generation ran).
+    // imgDims is [height, width] of one square contract; iterating it would
+    // benchmark the same size twice and double-count it in pooledStats.
+    for (const size of [MODEL_CONFIGS.cats.imgDims[0]]) {
       const stats = await benchmarkClassification(classifierSession, 10, size);
       report.classification.push({
         modelType: "cats",
@@ -382,14 +401,11 @@ export async function runBenchmarkSuite(
       }
     }
 
-    // Calculate summary
-    const allClassificationLatencies = report.classification.flatMap(r =>
-      Array(r.stats.samples).fill(r.stats.mean)
+    // Calculate summary from the measured latencies themselves.
+    report.summary.classificationLatency = pooledStats(report.classification);
+    report.summary.generationLatency = pooledStats(
+      report.generation.map((result) => ({ stats: result.totalStats }))
     );
-    const allGenerationLatencies = report.generation.flatMap(r => r.totalStats.mean);
-
-    report.summary.classificationLatency = calculateStats(allClassificationLatencies);
-    report.summary.generationLatency = calculateStats(allGenerationLatencies);
     report.summary.meetsGoal = report.summary.generationLatency.p95 < report.summary.goalThreshold;
 
     progress("Benchmark complete!");
@@ -400,6 +416,15 @@ export async function runBenchmarkSuite(
 
   return report;
 }
+
+/**
+ * The WASM generator benchmarked here is the legacy TinyDiT model.
+ *
+ * Production generation is the remote FLUX service; these numbers must never
+ * be read as a measurement of it.
+ */
+export const LEGACY_GENERATOR_LABEL =
+  "Legacy TinyDiT generator (WASM) — not the production FLUX service";
 
 /**
  * Format latency for display
@@ -475,6 +500,7 @@ export function exportReportToMarkdown(report: BenchmarkReport): string {
   lines.push(`Generated: ${new Date(report.timestamp).toISOString()}`);
   lines.push(`User Agent: ${report.userAgent}`);
   lines.push(`CPU Cores: ${report.hardwareConcurrency}`);
+  lines.push(`Generator: ${LEGACY_GENERATOR_LABEL}`);
   lines.push("");
 
   lines.push("## Classification Latency");
@@ -489,7 +515,7 @@ export function exportReportToMarkdown(report: BenchmarkReport): string {
   }
   lines.push("");
 
-  lines.push("## Generation Latency");
+  lines.push(`## Generation Latency (${LEGACY_GENERATOR_LABEL})`);
   lines.push("");
   lines.push("| Steps | CFG Scale | Mean Total | P95 Total | Mean Step | P95 Step |");
   lines.push("|-------|-----------|------------|-----------|-----------|----------|");

@@ -44,6 +44,27 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt huggingface_hub safetensors
 
+      - name: Preflight release readiness
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          RELEASE_TARGET: ${{ inputs.target }}
+          RELEASE_SOURCE_REVISION: ${{ inputs.source_revision }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HF_TOKEN" ]; then echo "::error::HF_TOKEN is not configured"; exit 1; fi
+          SOURCE_FLAGS=()
+          if [ -n "$RELEASE_SOURCE_REVISION" ]; then
+            SOURCE_FLAGS+=(--source-revision "$RELEASE_SOURCE_REVISION")
+          fi
+          # Read-only: resolves the source SHA and compares the target with
+          # main before anything is downloaded, exported or published.
+          python scripts/release_pool_checkpoint.py \
+            --target "$RELEASE_TARGET" \
+            --experiment-id dit-breed-conditioned-v4 \
+            --outputs outputs \
+            --preflight-only \
+            "${SOURCE_FLAGS[@]}"
+
       - name: Build, verify, publish, and promote release
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}

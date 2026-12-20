@@ -192,7 +192,9 @@ if [[ -d "$SKILLS_DIR" ]]; then
                 if python "$VALIDATE_SCRIPT" "$skill_dir" > /dev/null 2>&1; then
                     echo "   ✓ $skill_name"
                 else
-                    error_msg=$(python "$VALIDATE_SCRIPT" "$skill_dir" 2>&1)
+                    # `|| true`: the validator exits non-zero here, and under
+                    # `set -e` the assignment would abort the whole gate.
+                    error_msg=$(python "$VALIDATE_SCRIPT" "$skill_dir" 2>&1 || true)
                     log_error "$skill_name: $error_msg"
                     SKILL_FAILURES=$((SKILL_FAILURES + 1))
                 fi

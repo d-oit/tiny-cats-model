@@ -32,10 +32,10 @@ from model_contract import (
 )
 from model_release import (
     ReleaseError,
-    expected_models,
     find_package_file,
     hub_url,
     read_package_manifest,
+    require_complete_release,
     sha256_file,
     validate_revision,
     verify_package_file,
@@ -117,6 +117,18 @@ def _asset(
         digest = sha256_file(path)
         size = path.stat().st_size
     else:
+        expected_artifact = expected.get("artifact")
+        if expected_artifact is not None and expected_artifact != filename:
+            raise SystemExit(
+                f"Refusing inconsistent release: {filename} is recorded as "
+                f"{expected_artifact}"
+            )
+        expected_hub_path = expected.get("hubPath")
+        if expected_hub_path is not None and expected_hub_path != hub_path:
+            raise SystemExit(
+                f"Refusing inconsistent release: {filename} is recorded at Hub "
+                f"path {expected_hub_path!r}, not {hub_path!r}"
+            )
         try:
             digest = verify_package_file(
                 {
@@ -130,6 +142,15 @@ def _asset(
         except ReleaseError as error:
             raise SystemExit(f"Refusing stale artifact: {error}") from error
         size = int(expected["size"])
+    contract_hash = hashlib.sha256(
+        json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    expected_contract_hash = (expected or {}).get("contractHash")
+    if expected_contract_hash is not None and expected_contract_hash != contract_hash:
+        raise SystemExit(
+            f"Refusing inconsistent release: {filename} records contract hash "
+            f"{expected_contract_hash}, current contract is {contract_hash}"
+        )
     if revision is not None and hub_verifier is not None:
         try:
             hub_verifier(
@@ -149,9 +170,7 @@ def _asset(
         "hubRevision": revision if revision else None,
         "sha256": digest,
         "size": size,
-        "contractHash": hashlib.sha256(
-            json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
+        "contractHash": contract_hash,
         "contract": contract,
     }
     if io is not None:
@@ -174,9 +193,9 @@ PACKAGE_SUFFIXES: dict[str, tuple[str, ...]] = {
 
 def package_expectations(
     package: Mapping[str, Any],
-) -> dict[str, dict[str, Any]]:
+) -> dict[str, Mapping[str, Any]]:
     """Resolve every frontend artifact to a verified-package file record."""
-    expected: dict[str, dict[str, Any]] = {}
+    expected: dict[str, Mapping[str, Any]] = {}
     missing: list[str] = []
     for model_key, suffixes in PACKAGE_SUFFIXES.items():
         record = None
@@ -225,12 +244,15 @@ def build_manifest(
         repo_id: Hugging Face repository id recorded in the manifest.
     """
     package: dict[str, Any] | None = None
+    expected: dict[str, Mapping[str, Any]]
     if release_entry is not None:
         revision = str(release_entry["revision"])
-        expected = {
-            key: {"sha256": record["sha256"], "size": record["size"]}
-            for key, record in expected_models(release_entry).items()
-        }
+        try:
+            # The full key set is required: a partial record must never
+            # certify whatever bundle happens to be present.
+            expected = require_complete_release(release_entry, MODEL_ARTIFACTS)
+        except ReleaseError as error:
+            raise SystemExit(f"Refusing inconsistent release: {error}") from error
     elif package_manifest_path is not None:
         try:
             package = read_package_manifest(package_manifest_path)
