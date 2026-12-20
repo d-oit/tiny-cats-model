@@ -245,8 +245,9 @@ python scripts/benchmark_estimates.py --tune
 # E2E (Playwright)
 npx playwright test
 # Without a working WASM runtime (some sandboxes kill the ONNX session), the
-# benchmark spec self-skips after a short probe; generation/classification run:
-npx playwright test tests/e2e/generation.spec.ts tests/e2e/classification.spec.ts --project=chromium
+# benchmark spec self-skips after a short probe. The classifier spec needs the
+# runtime too, so the always-runnable suite is the remote generation client:
+npx playwright test tests/e2e/generation.spec.ts --project=chromium
 
 # Full verification
 bash scripts/quality-gate.sh

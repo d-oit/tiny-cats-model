@@ -19,13 +19,19 @@ export async function probeInferenceRuntime(page: Page): Promise<boolean> {
   // only blocks the main thread a few seconds in (measured: responsive at
   // 2s, unresponsive at 5s). So wait, then check the page can still execute
   // script; a hung page never gets a slot and the race reports failure.
-  const waited = Promise.withResolvers<void>();
-  setTimeout(waited.resolve, 5_000);
-  await waited.promise;
+  await delay(5_000);
   const responsive = page
     .evaluate(() => true)
     .catch(() => false);
-  const timeout = Promise.withResolvers<boolean>();
-  setTimeout(() => timeout.resolve(false), 5_000);
-  return Promise.race([responsive, timeout.promise]);
+  return raceWithTimeout(responsive, 5_000, false);
+}
+
+function delay(ms: number): Promise<void> {
+  // CI pins Node 20, which has no Promise.withResolvers.
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function raceWithTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  const timeout = new Promise<T>((resolve) => setTimeout(() => resolve(fallback), ms));
+  return Promise.race([promise, timeout]);
 }
