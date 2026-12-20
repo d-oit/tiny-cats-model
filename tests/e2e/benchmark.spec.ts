@@ -9,14 +9,24 @@ test.describe('Benchmark Page', () => {
   // Probed once per worker. When ONNX Runtime Web cannot start (some sandboxes
   // close the WASM session on the first inference, hanging the page), every
   // test that clicks Run Benchmark would wait out its timeout. Skipping the
-  // spec in seconds keeps local runs usable; CI's Browser E2E job runs it all.
+  // spec in seconds keeps local runs usable; CI's Browser E2E job runs it in a
+  // working runtime (the probe there passes and nothing is skipped).
   let runtimeAvailable: boolean | undefined;
 
-  test.beforeEach(async ({ page }) => {
+  test.beforeEach(async ({ page, context }) => {
+    if (runtimeAvailable === undefined) {
+      // Probe on a throwaway page: the probe leaves a benchmark running, which
+      // would break tests expecting the idle state.
+      const probePage = await context.newPage();
+      try {
+        runtimeAvailable = await probeInferenceRuntime(probePage);
+      } finally {
+        await probePage.close();
+      }
+    }
+    test.skip(!runtimeAvailable, 'ONNX Runtime Web cannot start in this environment');
     // HashRouter uses hash-based navigation
     await page.goto('/#/benchmark');
-    runtimeAvailable ??= await probeInferenceRuntime(page);
-    test.skip(!runtimeAvailable, 'ONNX Runtime Web cannot start in this environment');
   });
 
   // ==================== Page Load Tests ====================
@@ -140,7 +150,8 @@ test.describe('Benchmark Page', () => {
     const runButton = page.locator('button:has-text("Run Benchmark")');
     await runButton.click();
 
-    // Wait for benchmark to complete (may take up to 60 seconds)
+    // Wait for benchmark to finish. 20s stays under the 30s test timeout, so a
+    // slow run fails with a useful assertion instead of a generic timeout.
     await expect(runButton).toContainText('Run Benchmark', { timeout: 20000 });
     await expect(runButton).toBeEnabled();
   });
