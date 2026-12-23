@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from model_contract import CAT_BREEDS, CLASSIFIER_FOLDER_TO_INDEX, OTHER_CLASS_I
 #: only ever accepted through an explicit migration path.
 DATASET_HASH_VERSION = "sha256-content-v2"
 LEGACY_DATASET_HASH_VERSION = "path-size-v1"
+TEST_DIR_HASH_VERSION = "sha256-test-dir-samples-v1"
 
 DATASET_ID = "oxford-iiit-pet-cats"
 MANIFEST_FILENAME = "dataset_manifest.json"
@@ -312,6 +314,52 @@ def dataset_fingerprint(data_dir: str | Path, *, use_cache: bool = True) -> str:
     return str(manifest["manifest_hash"])
 
 
+def test_dir_fingerprints(
+    root: str | Path, samples: Sequence[tuple[str | Path, int]]
+) -> tuple[str, str]:
+    """Hash the exact samples and assignments loaded from a test directory."""
+    absolute_root = Path(os.path.abspath(root))
+    entries: list[dict[str, Any]] = []
+    for sample_path, label in samples:
+        path = Path(sample_path)
+        relative = Path(os.path.abspath(path)).relative_to(absolute_root).as_posix()
+        entries.append(
+            {
+                "path": relative,
+                "label_index": int(label),
+                "sha256": _sha256_file(path),
+            }
+        )
+    entries.sort(
+        key=lambda entry: (
+            entry["path"],
+            entry["label_index"],
+            entry["sha256"],
+        )
+    )
+    dataset_identity = {
+        "hash_version": TEST_DIR_HASH_VERSION,
+        "entries": entries,
+    }
+    dataset_hash = hashlib.sha256(canonical_json(dataset_identity).encode()).hexdigest()
+    split_identity = {
+        "hash_version": TEST_DIR_HASH_VERSION,
+        "source": "test_dir",
+        "split": "test",
+        "dataset_hash": dataset_hash,
+        "assignments": [
+            {
+                "path": entry["path"],
+                "label_index": entry["label_index"],
+                "split": "test",
+            }
+            for entry in entries
+        ],
+    }
+    split_hash = hashlib.sha256(canonical_json(split_identity).encode()).hexdigest()
+    return dataset_hash, split_hash
+
+
 def legacy_path_size_fingerprint(data_dir: str | Path) -> str:
     """The pre-#206 ``relpath:size`` fingerprint, kept for explicit migration.
 
@@ -350,6 +398,7 @@ __all__ = [
     "LEGACY_DATASET_HASH_VERSION",
     "MANIFEST_FILENAME",
     "MANIFEST_SCHEMA_VERSION",
+    "TEST_DIR_HASH_VERSION",
     "build_dataset_manifest",
     "canonical_json",
     "compute_manifest_hash",
@@ -358,5 +407,6 @@ __all__ = [
     "iter_dataset_files",
     "legacy_path_size_fingerprint",
     "read_dataset_manifest",
+    "test_dir_fingerprints",
     "write_dataset_manifest",
 ]
