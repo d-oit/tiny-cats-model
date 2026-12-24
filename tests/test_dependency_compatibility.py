@@ -6,6 +6,7 @@ incompatible pins, valid constraints, and read/resolution failures.
 
 from __future__ import annotations
 
+import email.message
 import json
 import sys
 import urllib.error
@@ -226,7 +227,7 @@ def test_package_not_on_pypi_fails(tmp_path: Path) -> None:
         "https://pypi.org/pypi/nonexistent-package-xyz/json",
         404,
         "Not Found",
-        None,
+        email.message.Message(),
         None,
     )
     with (
