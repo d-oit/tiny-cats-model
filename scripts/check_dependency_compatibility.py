@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("paths", nargs="*", type=Path)
     args = parser.parse_args(argv)
 
-    paths = args.paths if args.paths else [p for p in DEFAULT_PATHS if p.exists()]
+    paths = args.paths if args.paths else list(DEFAULT_PATHS)
     if not paths:
         print("::error::no requirements files to check")
         return 1

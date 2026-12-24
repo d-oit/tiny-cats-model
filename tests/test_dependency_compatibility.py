@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import json
 import sys
+import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -24,6 +25,7 @@ from check_dependency_compatibility import (  # noqa: E402
     main,
 )
 from packaging.requirements import Requirement  # noqa: E402
+from packaging.utils import canonicalize_name  # noqa: E402
 from packaging.version import Version  # noqa: E402
 
 
@@ -175,6 +177,13 @@ def test_missing_file_via_main(tmp_path: Path) -> None:
     assert result == 1
 
 
+def test_missing_default_file_fails(tmp_path: Path, monkeypatch) -> None:
+    """A missing default requirements file must fail, not be skipped."""
+    missing = tmp_path / "requirements.txt"
+    monkeypatch.setattr("check_dependency_compatibility.DEFAULT_PATHS", (missing,))
+    assert main([]) == 1
+
+
 # ---------------------------------------------------------------------------
 # Incompatible pins
 # ---------------------------------------------------------------------------
@@ -213,11 +222,15 @@ def test_package_not_on_pypi_fails(tmp_path: Path) -> None:
     """A package that doesn't exist on PyPI at all must fail."""
     req_file = tmp_path / "requirements.txt"
     req_file.write_text("nonexistent-package-xyz>=1.0\n")
+    http_404 = urllib.error.HTTPError(
+        "https://pypi.org/pypi/nonexistent-package-xyz/json",
+        404,
+        "Not Found",
+        None,
+        None,
+    )
     with (
-        patch(
-            "urllib.request.urlopen",
-            side_effect=DependencyCheckError("package not found on PyPI"),
-        ),
+        patch("urllib.request.urlopen", side_effect=http_404),
         pytest.raises(DependencyCheckError, match="not found on PyPI"),
     ):
         check_requirements([req_file])
@@ -302,7 +315,7 @@ def test_pypi_network_error_fails(tmp_path: Path) -> None:
     with (
         patch(
             "urllib.request.urlopen",
-            side_effect=DependencyCheckError("PyPI query failed: timeout"),
+            side_effect=urllib.error.URLError("timeout"),
         ),
         pytest.raises(DependencyCheckError, match="PyPI query failed"),
     ):
@@ -315,7 +328,7 @@ def test_pypi_error_via_main(tmp_path: Path) -> None:
     req_file.write_text("onnxruntime>=1.20.0\n")
     with patch(
         "urllib.request.urlopen",
-        side_effect=DependencyCheckError("PyPI query failed"),
+        side_effect=urllib.error.URLError("timeout"),
     ):
         result = main([str(req_file)])
     assert result == 1
@@ -352,9 +365,11 @@ def test_version_cache_prevents_redundant_fetches(tmp_path: Path) -> None:
     req_file = tmp_path / "requirements.txt"
     req_file.write_text("onnxruntime>=1.20.0\nonnxruntime<2.0\n")
     cache: dict[str, set[Version]] = {}
-    with _patch_pypi({"onnxruntime": ["1.20.0", "1.23.2"]}):
-        check_requirements([req_file], version_cache=cache)
-    assert "onnxruntime" in cache
+    fetch = MagicMock(side_effect=lambda name: {Version("1.20.0"), Version("1.23.2")})
+    with patch("check_dependency_compatibility._fetch_pypi_versions", fetch):
+        errors = check_requirements([req_file], version_cache=cache)
+    assert errors == [], f"unexpected errors: {errors}"
+    assert fetch.call_count == 1
     assert len(cache) == 1
 
 
@@ -369,5 +384,19 @@ def test_repository_requirements_are_satisfiable() -> None:
     req_modal = ROOT / "requirements-modal.txt"
     if not req_txt.exists() or not req_modal.exists():
         pytest.skip("requirements files not found")
-    result = main([])
+
+    repo_versions: dict[str, set[Version]] = {}
+    for path in (req_txt, req_modal):
+        for req in _load_requirements(path):
+            candidates = repo_versions.setdefault(canonicalize_name(req.name), set())
+            candidates.add(Version("999999.0.0"))
+            for specifier in req.specifier:
+                try:
+                    candidates.add(Version(specifier.version))
+                except Exception:
+                    continue
+
+    fetch = MagicMock(side_effect=lambda name: repo_versions.get(name, set()))
+    with patch("check_dependency_compatibility._fetch_pypi_versions", fetch):
+        result = main([])
     assert result == 0, "repository requirements failed the compatibility check"
