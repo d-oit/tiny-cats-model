@@ -263,24 +263,25 @@ jobs:
     # Dependabot bumps to versions that don't exist on PyPI (the bug that
     # caused PR #95 to fail with `onnxruntime>=1.24.3`). Complements PR
     # #96 (version constraint in requirements) and PR #97 (dependabot
-    # ignore rule). Pure-shell grep so there's no Python/packaging dep.
+    # ignore rule).
+    #
+    # Issue #264: replaced the stale grep regex (which hardcoded "1.24.x
+    # unpublished" and misfired on similarly named packages, whitespace,
+    # and unbounded constraints) with proper requirement parsing and a
+    # PyPI resolver check via scripts/check_dependency_compatibility.py.
     name: Dependency guardrail
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - name: Forbid onnxruntime >= 1.24.0 or >= 2.0.0
-        run: |
-          # Forbid any constraint that allows onnxruntime 1.24+ or 2.x
-          # (neither exists on PyPI; latest valid is 1.23.2).
-          # `1\.(2[4-9]|[3-9][0-9])` matches 1.24-1.99 generically instead
-          # of a hand-listed version set.
-          # `[^#\n]*` stops at inline `#` comments.
-          matches=$(grep -nE 'onnxruntime[^#\n]*(\b>=|\b==|\b~=)\s*(2\.|1\.(2[4-9]|[3-9][0-9]))' requirements.txt requirements-modal.txt || true)
-          if [ -n "$matches" ]; then
-            echo "::error::onnxruntime constraint allows a non-existent version (>= 1.24.0 or >= 2.0.0; latest on PyPI is 1.23.2):"
-            echo "$matches"
-            exit 1
-          fi
-          echo "OK: every onnxruntime constraint excludes 1.24+ and 2.x"
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.11"
+
+      - name: Install packaging
+        run: pip install packaging
+
+      - name: Verify dependency constraints are satisfiable on PyPI
+        run: python scripts/check_dependency_compatibility.py
