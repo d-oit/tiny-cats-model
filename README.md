@@ -52,6 +52,24 @@ Modal deployment, API access, and cost controls.
 separate test directory and `--absolute-paths` controls manifest path handling.
 Use the same persisted manifest to keep split membership reproducible.
 
+Explicit test directories receive versioned SHA-256 dataset and split
+fingerprints over normalized relative paths, file contents, and mapped labels.
+Copies under different parent paths compare successfully, while content,
+membership, or label changes and legacy null hashes are rejected. An offline
+comparison needs only local checkpoints, holdout images, and saved reports:
+
+```bash
+python src/eval.py --checkpoint checkpoints/baseline.pt --test-dir holdout \
+  --split test --report artifacts/evaluation/baseline.json
+python src/eval.py --checkpoint checkpoints/candidate.pt --test-dir holdout \
+  --split test --report artifacts/evaluation/candidate.json
+python src/eval.py --compare \
+  artifacts/evaluation/baseline.json artifacts/evaluation/candidate.json
+```
+
+A matching fingerprint establishes repeatability only; it cannot establish
+that the holdout is disjoint from the training data.
+
 Install training and ONNX dependencies: `pip install -e ".[training,onnx]"`.
 For the Gradio demo, install `pip install -e ".[demo]"` as well.
 
