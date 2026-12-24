@@ -10,12 +10,15 @@ NOTE: Bare `from eval import ...` works because tests/conftest.py inserts
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 import torch
 from PIL import Image
 
+from dataset import cats_eval_loader
+from dataset_manifest import test_dir_fingerprints as fingerprint_test_dir
 from eval import (
     _aggregate_f1,
     _average_precision,
@@ -46,6 +49,16 @@ def _report(tmp_path: Path, name: str, **overrides: object) -> Path:
     path = tmp_path / name
     path.write_text(json.dumps(report))
     return path
+
+
+def _write_image(path: Path, color: tuple[int, int, int] = (30, 70, 120)) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (8, 8), color=color).save(path)
+
+
+def _holdout_hashes(root: Path) -> tuple[str, str]:
+    _, _, _, provenance = cats_eval_loader(test_dir=root, split="test", num_workers=0)
+    return provenance["dataset_hash"], provenance["split_hash"]
 
 
 def test_confusion_stats_counts_correctly() -> None:
@@ -211,18 +224,98 @@ def test_compare_reports_refuses_different_splits(tmp_path: Path) -> None:
 
 
 def test_compare_reports_refuses_unverifiable_pairs(tmp_path: Path) -> None:
-    """Untracked test directories carry no hashes, so nothing can be compared."""
+    """Legacy reports with null hashes remain strictly uncomparable."""
     baseline = _report(tmp_path, "baseline.json")
     untracked = _report(tmp_path, "untracked.json", dataset_hash=None, split_hash=None)
 
     with pytest.raises(ValueError, match="dataset_hash is missing"):
         compare_reports(baseline, untracked)
+    with pytest.raises(ValueError, match="split_hash is missing"):
+        compare_reports(baseline, _report(tmp_path, "legacy.json", split_hash=None))
     with pytest.raises(ValueError, match="dataset_hash differs"):
         compare_reports(baseline, _report(tmp_path, "other.json", dataset_hash="b"))
     with pytest.raises(ValueError, match="label order differs"):
         compare_reports(
             baseline, _report(tmp_path, "relabeled.json", labels=["not_cat", "cat"])
         )
+
+
+def test_test_dir_fingerprints_are_portable_and_content_addressed(
+    tmp_path: Path,
+) -> None:
+    original = tmp_path / "original" / "holdout"
+    _write_image(original / "cat" / "a.bmp", (1, 2, 3))
+    _write_image(original / "cat" / "c.bmp", (7, 8, 9))
+    _write_image(original / "other" / "b.bmp", (4, 5, 6))
+    baseline = _holdout_hashes(original)
+    copied = tmp_path / "different-parent" / "copy"
+    shutil.copytree(original, copied)
+    before = sorted(path.relative_to(copied).as_posix() for path in copied.rglob("*"))
+
+    assert _holdout_hashes(copied) == baseline
+    assert before == sorted(
+        path.relative_to(copied).as_posix() for path in copied.rglob("*")
+    )
+    baseline_report = _report(
+        tmp_path,
+        "holdout-baseline.json",
+        dataset_hash=baseline[0],
+        split_hash=baseline[1],
+        split_source="test_dir",
+    )
+    for mutation in ("content", "label", "addition", "removal"):
+        changed = tmp_path / mutation
+        shutil.copytree(original, changed)
+        if mutation == "content":
+            path = changed / "cat" / "a.bmp"
+            size = path.stat().st_size
+            _write_image(path, (200, 100, 50))
+            assert path.stat().st_size == size
+        elif mutation == "label":
+            (changed / "cat" / "a.bmp").rename(changed / "other" / "a.bmp")
+        elif mutation == "addition":
+            _write_image(changed / "cat" / "extra.bmp")
+        else:
+            (changed / "cat" / "c.bmp").unlink()
+        changed_hashes = _holdout_hashes(changed)
+        assert changed_hashes != baseline
+        candidate = _report(
+            tmp_path,
+            f"{mutation}.json",
+            dataset_hash=changed_hashes[0],
+            split_hash=changed_hashes[1],
+            split_source="test_dir",
+        )
+        with pytest.raises(ValueError, match="hash differs"):
+            compare_reports(baseline_report, candidate)
+
+
+def test_test_dir_fingerprints_cover_flat_and_nested_label_mapping(
+    tmp_path: Path,
+) -> None:
+    flat_roots = {
+        label: tmp_path / "flat" / label for label in ("cat", "other", "not_cat")
+    }
+    for root in flat_roots.values():
+        _write_image(root / "same.bmp")
+    cat_hashes = _holdout_hashes(flat_roots["cat"])
+    other_hashes = _holdout_hashes(flat_roots["other"])
+
+    assert other_hashes == _holdout_hashes(flat_roots["not_cat"])
+    assert cat_hashes != other_hashes
+    for negative_label in ("other", "not_cat"):
+        nested = tmp_path / "nested" / negative_label
+        _write_image(nested / "cat" / "a.bmp")
+        _write_image(nested / negative_label / "b.bmp")
+        _, samples, _, provenance = cats_eval_loader(
+            test_dir=nested, split="test", num_workers=0
+        )
+        assert [label for _, label in samples] == [0, 1]
+        assert provenance["counts"] == {0: 1, 1: 1}
+        assert provenance["dataset_hash"] and provenance["split_hash"]
+        forward = fingerprint_test_dir(nested, samples)
+        assert forward == fingerprint_test_dir(nested, samples[::-1])
+        assert forward != fingerprint_test_dir(nested, samples + samples[:1])
 
 
 def test_threshold_sweep_prefers_f1_optimal_point() -> None:
@@ -288,12 +381,32 @@ def test_evaluate_checkpoint_contract_and_explicit_test_directory(
     assert 0.0 <= result["best_f1"] <= 1.0
     assert 0.0 <= result["accuracy_at_best_f1_threshold"] <= 1.0
     assert "roc_auc" in result and "average_precision" in result
-    assert saved["dataset_hash"] is None
-    assert saved["split_hash"] is None
+    assert saved["dataset_hash"]
+    assert saved["split_hash"]
+    assert saved["dataset_hash"] != saved["split_hash"]
     assert saved["model_sha256"]
     assert all(
         not Path(item["image"]).is_absolute() for item in result["failure_cases"]
     )
+    copied_test_dir = tmp_path / "another-parent" / "holdout"
+    shutil.copytree(test_dir, copied_test_dir)
+    candidate_checkpoint = tmp_path / "candidate.pt"
+    torch.save(
+        {"model_state_dict": model.state_dict(), "metadata": metadata},
+        candidate_checkpoint,
+    )
+    candidate_report = tmp_path / "candidate.json"
+    evaluate(
+        data_dir=str(data_root),
+        checkpoint=str(candidate_checkpoint),
+        test_dir=str(copied_test_dir),
+        split="test",
+        batch_size=2,
+        report=str(candidate_report),
+    )
+    comparison = compare_reports(report_path, candidate_report)
+    assert comparison["dataset_hash"] == saved["dataset_hash"]
+    assert comparison["split_hash"] == saved["split_hash"]
     with pytest.raises(ValueError, match="backbone"):
         evaluate(
             data_dir=str(data_root),

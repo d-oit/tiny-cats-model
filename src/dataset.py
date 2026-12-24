@@ -23,7 +23,7 @@ from torch.utils.data import DataLoader, Dataset, Subset, WeightedRandomSampler
 from torchvision.datasets import ImageFolder
 from torchvision.datasets.folder import IMG_EXTENSIONS
 
-from dataset_manifest import dataset_fingerprint
+from dataset_manifest import dataset_fingerprint, test_dir_fingerprints
 from model_contract import (
     CAT_BREEDS,
     CLASSIFIER_IMAGE_SIZE,
@@ -520,6 +520,7 @@ def cats_eval_loader(
 
             ds = FlatDataset()
             class_names = list(CLASSIFIER_LABELS)
+        dataset_hash, split_hash = test_dir_fingerprints(test_root, samples)
         source = "test_dir"
     elif split_manifest is not None:
         manifest = read_split_manifest(split_manifest)
