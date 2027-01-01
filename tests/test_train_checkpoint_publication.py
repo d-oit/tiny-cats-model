@@ -1,11 +1,14 @@
 """tests/test_train_checkpoint_publication.py
 
-Recovery guarantees for the classifier's checkpoint publications (issue #268).
+Recovery guarantees for checkpoint publications in both training paths (issue
+#268): the classifier (``train.save_checkpoint``) and the DiT generator
+(``train_dit.save_checkpoint``).
 
-``save_checkpoint`` used to ``torch.save`` straight into the live resume path
-and, on improvement, straight into ``best_<name>.pt``.  A failed write could
-therefore leave a truncated file where automatic resume and ONNX export expect
-a usable model.  These tests pin the staged-publication contract:
+Both ``save_checkpoint`` implementations used to finish with ``torch.save``
+straight into the live resume path and, on improvement, straight into
+``best_<name>.pt``.  A failed write could therefore leave a truncated file
+where automatic resume and ONNX export expect a usable model.  These tests pin
+the staged-publication contract:
 
 - the payload is written to a unique sibling staging file, flushed, closed and
   only then renamed onto its target with ``os.replace``;
@@ -34,10 +37,14 @@ from typing import IO, Any
 import pytest
 import torch
 import torch.nn as nn
+from torch.optim import AdamW
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-import train
+import checkpoint_io
+import train_dit
+from dit import TinyDiT
+from flow_matching import EMA
 from safe_checkpoint import load_torch_checkpoint
 from train import (
     best_checkpoint_path,
@@ -112,6 +119,31 @@ def optimizer(tiny_classifier: nn.Module) -> torch.optim.Optimizer:
 @pytest.fixture
 def checkpoint_path(tmp_path: Path) -> Path:
     return tmp_path / "checkpoint.pt"
+
+
+@pytest.fixture
+def tiny_dit() -> TinyDiT:
+    """Tiny CPU generator: publication is about files, not model size."""
+    return TinyDiT(
+        image_size=8,
+        patch_size=4,
+        embed_dim=16,
+        depth=1,
+        num_heads=2,
+        num_classes=3,
+    )
+
+
+@pytest.fixture
+def dit_optimizer(tiny_dit: TinyDiT) -> torch.optim.Optimizer:
+    return AdamW(tiny_dit.parameters(), lr=1e-3)
+
+
+@pytest.fixture
+def dit_ema(tiny_dit: TinyDiT) -> EMA:
+    ema = EMA(beta=0.9)
+    ema.init(tiny_dit)
+    return ema
 
 
 class TestFailedPublication:
@@ -199,7 +231,9 @@ class TestFailedPublication:
         latest_before, best_before = _seed(
             tiny_classifier, optimizer, checkpoint_path, test_logger
         )
-        monkeypatch.setattr(train.uuid, "uuid4", lambda: SimpleNamespace(hex="fixed"))
+        monkeypatch.setattr(
+            checkpoint_io.uuid, "uuid4", lambda: SimpleNamespace(hex="fixed")
+        )
         foreign = tmp_path / f".{checkpoint_path.name}.{os.getpid()}-fixed.tmp"
         foreign.write_bytes(b"another writer's in-flight checkpoint")
 
@@ -370,4 +404,125 @@ class TestPublishedCheckpointSelection:
         )
         assert start_epoch == 3
         assert resume_best_val_acc(checkpoint_path) == pytest.approx(0.90)
+        assert _staged_files(tmp_path) == []
+
+
+class TestDitCheckpointPublication:
+    """The DiT path publishes through the same staged helper (issue #268)."""
+
+    def test_successful_save_leaves_no_staging_files(
+        self,
+        tmp_path: Path,
+        tiny_dit: TinyDiT,
+        dit_optimizer: torch.optim.Optimizer,
+        dit_ema: EMA,
+        test_logger: logging.Logger,
+    ) -> None:
+        path = tmp_path / "dit_model.pt"
+
+        train_dit.save_checkpoint(
+            model=tiny_dit,
+            optimizer=dit_optimizer,
+            ema=dit_ema,
+            step=10,
+            loss=0.5,
+            path=path,
+            logger=test_logger,
+            is_best=True,
+        )
+
+        assert load_torch_checkpoint(path)["step"] == 10
+        assert load_torch_checkpoint(best_checkpoint_path(path))["step"] == 10
+        assert _staged_files(tmp_path) == []
+
+    def test_failed_serialization_keeps_previous_checkpoint(
+        self,
+        tmp_path: Path,
+        tiny_dit: TinyDiT,
+        dit_optimizer: torch.optim.Optimizer,
+        dit_ema: EMA,
+        test_logger: logging.Logger,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        path = tmp_path / "dit_model.pt"
+        train_dit.save_checkpoint(
+            model=tiny_dit,
+            optimizer=dit_optimizer,
+            ema=dit_ema,
+            step=10,
+            loss=0.5,
+            path=path,
+            logger=test_logger,
+        )
+        previous = path.read_bytes()
+
+        def truncated(checkpoint: dict[str, Any], handle: IO[bytes]) -> None:
+            handle.write(PARTIAL_BYTES)
+            handle.flush()
+            raise OSError("simulated disk full during checkpoint serialization")
+
+        monkeypatch.setattr(checkpoint_io, "_serialize_checkpoint", truncated)
+        with pytest.raises(OSError, match="disk full"):
+            train_dit.save_checkpoint(
+                model=tiny_dit,
+                optimizer=dit_optimizer,
+                ema=dit_ema,
+                step=20,
+                loss=0.4,
+                path=path,
+                logger=test_logger,
+            )
+
+        assert path.read_bytes() == previous
+        assert load_torch_checkpoint(path)["step"] == 10
+        assert _staged_files(tmp_path) == []
+
+    def test_best_failure_keeps_previous_best_after_latest_lands(
+        self,
+        tmp_path: Path,
+        tiny_dit: TinyDiT,
+        dit_optimizer: torch.optim.Optimizer,
+        dit_ema: EMA,
+        test_logger: logging.Logger,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        path = tmp_path / "dit_model.pt"
+        best_path = best_checkpoint_path(path)
+        train_dit.save_checkpoint(
+            model=tiny_dit,
+            optimizer=dit_optimizer,
+            ema=dit_ema,
+            step=10,
+            loss=0.5,
+            path=path,
+            logger=test_logger,
+            is_best=True,
+        )
+        best_previous = best_path.read_bytes()
+        real_serialize = checkpoint_io._serialize_checkpoint
+
+        def fail_on_best(checkpoint: dict[str, Any], handle: IO[bytes]) -> None:
+            if "best_" in Path(handle.name).name:
+                handle.write(PARTIAL_BYTES)
+                handle.flush()
+                raise OSError("simulated best-checkpoint serialization failure")
+            real_serialize(checkpoint, handle)
+
+        monkeypatch.setattr(checkpoint_io, "_serialize_checkpoint", fail_on_best)
+        with pytest.raises(OSError, match="best-checkpoint"):
+            train_dit.save_checkpoint(
+                model=tiny_dit,
+                optimizer=dit_optimizer,
+                ema=dit_ema,
+                step=20,
+                loss=0.4,
+                path=path,
+                logger=test_logger,
+                is_best=True,
+            )
+
+        # Documented partial state: latest moved on, best stayed loadable.
+        assert load_torch_checkpoint(path)["step"] == 20
+        assert best_path.read_bytes() == best_previous
+        assert load_torch_checkpoint(best_path)["step"] == 10
         assert _staged_files(tmp_path) == []
