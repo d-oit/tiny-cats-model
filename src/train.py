@@ -32,10 +32,12 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+import uuid
+from collections.abc import Callable
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import modal
 import torch
@@ -368,6 +370,67 @@ def resume_best_val_acc(path: str | Path) -> float | None:
     return float(value) if value is not None else None
 
 
+CheckpointSerializer = Callable[[dict[str, Any], IO[bytes]], None]
+CheckpointReplacer = Callable[[Path, Path], None]
+
+
+def _serialize_checkpoint(checkpoint: dict[str, Any], handle: IO[bytes]) -> None:
+    """Write a checkpoint into an open staging handle and make it durable."""
+    torch.save(checkpoint, handle)
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def publish_checkpoint(
+    checkpoint: dict[str, Any],
+    path: str | Path,
+    serializer: CheckpointSerializer | None = None,
+    replace: CheckpointReplacer | None = None,
+) -> Path:
+    """Publish ``checkpoint`` atomically at ``path``; never leave a partial file.
+
+    ``torch.save`` used to write straight into the live resume path, so an
+    interrupted or failed write could leave a truncated file where automatic
+    resume and ONNX export expect a usable model (issue #268).  The payload is
+    now serialized into a *unique sibling* staging file, flushed and closed,
+    and only then renamed onto ``path`` with :func:`os.replace`.  Readers see
+    either the previous checkpoint or the complete new one, never a partial
+    write.
+
+    On any failure the staging file this call created is removed and the
+    original error is propagated, so whatever was previously at ``path`` stays
+    byte-identical and loadable.  Remote volume commits stay with the Modal
+    wrapper (ADR-024): this helper replaces a local file and knows nothing
+    about volumes.
+
+    Args:
+        checkpoint: Checkpoint payload to serialize.
+        path: Live checkpoint path to publish.
+        serializer: Staging writer override; tests inject partial-write failures.
+        replace: Publication override; tests inject rename failures.
+
+    Returns:
+        The published path.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    staged = path.parent / f".{path.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
+    created = False
+    try:
+        with open(staged, "xb") as handle:
+            created = True
+            (serializer or _serialize_checkpoint)(checkpoint, handle)
+        (replace or os.replace)(staged, path)
+    except BaseException:
+        # Only the staging copy this call created is ours to remove, and
+        # cleanup must never mask the publication error being re-raised.
+        if created:
+            with suppress(OSError):
+                staged.unlink(missing_ok=True)
+        raise
+    return path
+
+
 def save_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -378,8 +441,32 @@ def save_checkpoint(
     is_best: bool = False,
     metadata: dict[str, Any] | None = None,
     dataset: dict[str, Any] | None = None,
+    serializer: CheckpointSerializer | None = None,
+    replace: CheckpointReplacer | None = None,
 ) -> None:
-    """Save model state with its classifier contract and dataset provenance."""
+    """Save model state with its classifier contract and dataset provenance.
+
+    The latest checkpoint and ``best_<name>.pt`` are *independent*
+    publications, latest first.  If the latest lands and the best write then
+    fails, the possible state is: latest holds this epoch, best still holds the
+    previous best.  The failure propagates so no caller believes both landed;
+    callers must never swallow it.  Failures never leave a truncated file at
+    either path (issue #268).
+
+    Args:
+        model: Model to snapshot.
+        optimizer: Optimizer whose state is saved for exact resume.
+        epoch: Completed epoch recorded in the checkpoint.
+        val_acc: Validation accuracy used for best-checkpoint selection.
+        path: Live resume checkpoint path.
+        logger: Logger instance.
+        is_best: Whether this epoch is the best so far, so it is also
+            published as ``best_<name>.pt``.
+        metadata: Classifier contract metadata.
+        dataset: Dataset provenance.
+        serializer: Staging writer override; tests inject failures.
+        replace: Publication override; tests inject rename failures.
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {
@@ -393,11 +480,13 @@ def save_checkpoint(
         checkpoint["metadata"] = metadata
     if dataset is not None:
         checkpoint["dataset"] = dataset
-    torch.save(checkpoint, path)
+    publish_checkpoint(checkpoint, path, serializer=serializer, replace=replace)
     logger.info(f"Saved checkpoint to {path} (val_acc={val_acc:.4f})")
     if is_best:
         best_path = best_checkpoint_path(path)
-        torch.save(checkpoint, best_path)
+        publish_checkpoint(
+            checkpoint, best_path, serializer=serializer, replace=replace
+        )
         logger.info(f"Saved best model to {best_path}")
 
 

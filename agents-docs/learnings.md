@@ -1467,6 +1467,37 @@ re-reads `training_state.json` first.
 on the *other* provider from the one that produced the checkpoint, and assert the
 canonical Hub pointer advanced, not merely that the job exited 0.
 
+### fix: atomic classifier checkpoint publication (January 2027)
+
+**Date**: 2027-01-01
+**Type**: bug fix + recovery guarantee
+**Areas**: training, checkpointing, safe loader
+**Related**: issue #268, `publish_checkpoint` in `src/train.py`,
+`tests/test_train_checkpoint_publication.py`
+
+**What failed**: `save_checkpoint` called `torch.save` straight into the live
+resume path and, on improvement, into the best path. An interrupted or failed
+write left a truncated file where automatic resume and ONNX export expect a
+usable model, and the previous good checkpoint was already gone.
+
+**Root cause**: serialization and publication were the same operation on the
+live path, so there was no window in which the old file stayed intact.
+
+**Fix**: serialize into a unique sibling staging file, flush + `fsync`, close it,
+then `os.replace` onto the target. A failure removes only the staging file this
+call created (never a foreign in-flight staging file), keeps the previous
+target byte-identical, and re-raises. Latest and best are independent
+publications — latest may land while best fails, leaving the previous best, and
+the error must never be swallowed.
+
+**Reusable pattern**: anything resume/export reads must be published by
+write-to-sibling-then-rename, never written in place. Test it with an injected
+serializer that writes partial bytes then raises, plus an injected rename
+failure, and assert prior targets stay byte-identical and loadable with no
+staging files left.
+
+---
+
 ## Open Questions
 
 - [ ] How to handle large dataset uploads to Modal volumes?
