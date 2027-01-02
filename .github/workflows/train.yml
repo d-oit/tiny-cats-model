@@ -459,8 +459,8 @@ jobs:
               exit 1
             fi
           done
-          # onnx/onnxruntime come from requirements.txt (pinned < 1.24 by the
-          # CI dependency guardrail) — never install them unpinned here.
+          # onnx/onnxruntime come from requirements.txt — never install them
+          # unpinned here, or verification diverges from the trained image.
           # Checkpoint load + ONNX Runtime inference (WP8 export verification).
           # --require-onnx is what makes a broken export fail the job instead
           # of printing a warning and publishing anyway.
