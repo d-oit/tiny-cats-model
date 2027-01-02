@@ -14,14 +14,19 @@ bash scripts/train_dit_high_accuracy.sh
 # Local testing
 python src/train_dit.py --data-dir data/cats --steps 100 --batch-size 8
 
-# Quality gate
-bash scripts/quality-gate.sh
+# Quality gate (ONNX extras live in the project venv, not system Python)
+PATH="$PWD/.venv/bin:$PATH" bash scripts/quality-gate.sh
 
 # Harness sensors (do-harness): computational guardrails, not self-assessment
 npx -y do-harness verify --set verification --changed
 python scripts/check_modal_container_contract.py
 python scripts/check_action_pins.py
 ```
+
+> **Gate interpreter:** run the gate with `.venv/bin` on `PATH`. The system
+> Python is externally managed (PEP 668) and lacks `onnx`/`onnxruntime`/
+> `onnxscript`, so the frontend-metadata check and the end-to-end pipeline
+> otherwise fail with a misleading "STALE: onnx is required" error.
 
 > **do-harness versions:** git hooks prefer `command -v do-harness` over the npx
 > package. Keep the PATH binary at the same version as the workspace schema
