@@ -7,7 +7,7 @@ updates:
     groups:
       npm-dependencies:
         patterns:
-          - "*" 
+          - "*"
     commit-message:
       prefix: "chore"
       include: "scope"
