@@ -99,16 +99,16 @@ python src/train_dit.py --data-dir data/cats --config configs/dit_train_config.y
 | `--output` | cats_model.pt | Output checkpoint |
 | `--no-pretrained` | false | Disable pretrained |
 
-Classifier checkpoints are published atomically (`publish_checkpoint` in
-`src/train.py`): the payload is serialized to a unique sibling staging file,
-flushed, closed and only then renamed with `os.replace`, so an interrupted save
-never leaves a partial file at `--output` or `best_<name>.pt`. A failed save
-removes only the staging file and re-raises, keeping the previous checkpoint
-loadable for automatic resume and ONNX export (issue #268). Latest and best are
-*independent* publications: if latest lands and best then fails, latest holds
-the new epoch while best still holds the previous best, and the error
-propagates. Remote volume commits remain the Modal wrapper's job (ADR-024);
-the local rename commits nothing.
+Classifier and DiT checkpoints are published atomically through the shared
+`publish_checkpoint` helper (`src/checkpoint_io.py`): the payload is serialized
+to a unique sibling staging file, flushed, closed and only then renamed with
+`os.replace`, so an interrupted save never leaves a partial file at `--output`
+or `best_<name>.pt`. A failed save removes only the staging file and re-raises,
+keeping the previous checkpoint loadable for automatic resume and ONNX export
+(issue #268). Latest and best are *independent* publications: if latest lands
+and best then fails, latest holds the new epoch while best still holds the
+previous best, and the error propagates. Remote volume commits remain the Modal
+wrapper's job (ADR-024); the local rename commits nothing.
 
 ### DiT (train_dit.py)
 | Option | Default | Description |

@@ -32,18 +32,19 @@ import signal
 import subprocess
 import sys
 import time
-import uuid
-from collections.abc import Callable
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any
+from typing import TYPE_CHECKING, Any
 
 import modal
 import torch
 import torch.nn as nn
 from torch.optim import Adam
 from torch.optim.lr_scheduler import LambdaLR
+
+if TYPE_CHECKING:  # Local modules are imported lazily (see save_checkpoint).
+    from checkpoint_io import CheckpointReplacer, CheckpointSerializer
 
 # Optional auth utilities import (for enhanced error handling)
 try:
@@ -370,67 +371,6 @@ def resume_best_val_acc(path: str | Path) -> float | None:
     return float(value) if value is not None else None
 
 
-CheckpointSerializer = Callable[[dict[str, Any], IO[bytes]], None]
-CheckpointReplacer = Callable[[Path, Path], None]
-
-
-def _serialize_checkpoint(checkpoint: dict[str, Any], handle: IO[bytes]) -> None:
-    """Write a checkpoint into an open staging handle and make it durable."""
-    torch.save(checkpoint, handle)
-    handle.flush()
-    os.fsync(handle.fileno())
-
-
-def publish_checkpoint(
-    checkpoint: dict[str, Any],
-    path: str | Path,
-    serializer: CheckpointSerializer | None = None,
-    replace: CheckpointReplacer | None = None,
-) -> Path:
-    """Publish ``checkpoint`` atomically at ``path``; never leave a partial file.
-
-    ``torch.save`` used to write straight into the live resume path, so an
-    interrupted or failed write could leave a truncated file where automatic
-    resume and ONNX export expect a usable model (issue #268).  The payload is
-    now serialized into a *unique sibling* staging file, flushed and closed,
-    and only then renamed onto ``path`` with :func:`os.replace`.  Readers see
-    either the previous checkpoint or the complete new one, never a partial
-    write.
-
-    On any failure the staging file this call created is removed and the
-    original error is propagated, so whatever was previously at ``path`` stays
-    byte-identical and loadable.  Remote volume commits stay with the Modal
-    wrapper (ADR-024): this helper replaces a local file and knows nothing
-    about volumes.
-
-    Args:
-        checkpoint: Checkpoint payload to serialize.
-        path: Live checkpoint path to publish.
-        serializer: Staging writer override; tests inject partial-write failures.
-        replace: Publication override; tests inject rename failures.
-
-    Returns:
-        The published path.
-    """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    staged = path.parent / f".{path.name}.{os.getpid()}-{uuid.uuid4().hex}.tmp"
-    created = False
-    try:
-        with open(staged, "xb") as handle:
-            created = True
-            (serializer or _serialize_checkpoint)(checkpoint, handle)
-        (replace or os.replace)(staged, path)
-    except BaseException:
-        # Only the staging copy this call created is ours to remove, and
-        # cleanup must never mask the publication error being re-raised.
-        if created:
-            with suppress(OSError):
-                staged.unlink(missing_ok=True)
-        raise
-    return path
-
-
 def save_checkpoint(
     model: nn.Module,
     optimizer: torch.optim.Optimizer,
@@ -467,6 +407,8 @@ def save_checkpoint(
         serializer: Staging writer override; tests inject failures.
         replace: Publication override; tests inject rename failures.
     """
+    from checkpoint_io import publish_checkpoint
+
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     checkpoint = {

@@ -85,6 +85,7 @@ for _import_root in (_HERE, Path("/app")):
     if _import_root.is_dir() and str(_import_root) not in sys.path:
         sys.path.insert(0, str(_import_root))
 
+from checkpoint_io import publish_checkpoint  # noqa: E402 - follows bootstrap
 from safe_checkpoint import (  # noqa: E402 - must follow the bootstrap above
     UnsafeCheckpointError,
     load_torch_checkpoint,
@@ -665,10 +666,9 @@ def save_checkpoint(
         },
     }
 
-    # Atomic write: write to temp file then rename (prevents corruption on crash)
-    tmp_path = str(path) + ".tmp"
-    torch.save(checkpoint, tmp_path)
-    os.replace(tmp_path, str(path))
+    # Atomic publication: a unique sibling staging file, fsync, then rename, so
+    # a failed write never destroys the checkpoint resume reads (issue #268).
+    publish_checkpoint(checkpoint, path)
     logger.info(f"Saved checkpoint at step {step:,} (loss={loss:.6e}) to {path}")
 
     # Mirror manifest + progress beside the checkpoint (issue #163 WP1/WP4).
@@ -682,9 +682,7 @@ def save_checkpoint(
 
     if is_best:
         best_path = path.parent / f"best_{path.name}"
-        tmp_best_path = str(best_path) + ".tmp"
-        torch.save(checkpoint, tmp_best_path)
-        os.replace(tmp_best_path, str(best_path))
+        publish_checkpoint(checkpoint, best_path)
         logger.info(f"Saved best model to {best_path}")
 
 
