@@ -47,7 +47,7 @@ app:
 
 image:
   base: pytorch/pytorch:2.0.1-cuda11.7-cudnn8-runtime
-  python: "3.10"
+  python: "3.11"
   # Configured in: @app.function(image=...)
   # Dependencies: torch, torchvision, pillow, tqdm (via pip_install)
 

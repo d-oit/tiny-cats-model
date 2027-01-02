@@ -483,8 +483,8 @@ image = (
         "torchvision==0.20.1",
         "pillow==11.0.0",
         "tqdm==4.67.1",
-        "onnx==1.17.0",
-        "onnxruntime==1.20.0",
+        "onnx==1.24.0",
+        "onnxruntime==1.32.0",
     )
     # ADR-068: mount the whole package, not a hand-maintained whitelist. Both
     # sides of this merge proved the whitelist drifts: main added

@@ -961,8 +961,8 @@ image = (
             "torchvision==0.20.1",
             "pillow==11.0.0",
             "tqdm==4.67.1",
-            "onnx==1.17.0",
-            "onnxruntime==1.20.0",
+            "onnx==1.24.0",
+            "onnxruntime==1.32.0",
             "huggingface_hub",
         )
         # ADR-068: mount the whole package instead of a hand-maintained list.
@@ -1485,7 +1485,7 @@ def create_dataloader(
         batch_size=batch_size,
         sampler=sampler,
         num_workers=num_workers,
-        pin_memory=True,
+        pin_memory=torch.cuda.is_available(),
         drop_last=True,
     )
 

@@ -1,6 +1,6 @@
 # tiny-cats-model
 
-[![Python Version](https://img.shields.io/badge/python-3.10%2B-blue)](https://www.python.org/downloads/)
+[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![CI](https://github.com/d-oit/tiny-cats-model/actions/workflows/ci.yml/badge.svg)](https://github.com/d-oit/tiny-cats-model/actions/workflows/ci.yml)
 [![Code Quality: Ruff](https://img.shields.io/badge/code%20quality-ruff-ff0000)](https://github.com/astral-sh/ruff)
@@ -83,7 +83,7 @@ For the Gradio demo, install `pip install -e ".[demo]"` as well.
 
 ## Requirements
 
-- Python 3.10+
+- Python 3.11+
 - PyTorch 2.0+
 - CUDA (optional, for GPU training)
 
