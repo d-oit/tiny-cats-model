@@ -24,4 +24,4 @@ mlflow==3.18.2
 
 # ONNX export support (ADR-022)
 onnx==1.23.2
-onnxruntime==1.23.2
+onnxruntime==1.24.3
